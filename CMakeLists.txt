@@ -56,8 +56,11 @@ endif()
 
 set(PRESS78_DSP_SOURCES Source/DSP/Press78Engine.cpp Source/DSP/Press78Instrument.cpp)
 
+add_subdirectory(External/ProtocodusDSP)
+
 add_library(Press78DSP STATIC ${PRESS78_DSP_SOURCES})
 target_include_directories(Press78DSP PUBLIC Source Source/DSP)
+target_link_libraries(Press78DSP PUBLIC Protocodus::DSP)
 set_target_properties(Press78DSP PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
     target_compile_options(Press78DSP PRIVATE /W4 /permissive-)
@@ -70,6 +73,7 @@ endif()
 if(NOT MSVC)
     add_library(Press78DSPCxx17 OBJECT ${PRESS78_DSP_SOURCES})
     target_include_directories(Press78DSPCxx17 PRIVATE Source Source/DSP)
+    target_link_libraries(Press78DSPCxx17 PRIVATE Protocodus::DSP)
     set_target_properties(Press78DSPCxx17 PROPERTIES
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED ON
@@ -203,6 +207,7 @@ if(PRESS78_BUILD_TOOLS)
     target_link_libraries(press78_analog_probe PRIVATE Press78DSP)
     add_executable(press78_analog_oversampled_probe Tools/OversampledAnalogProbe.cpp)
     target_include_directories(press78_analog_oversampled_probe PRIVATE Source/DSP)
+    target_link_libraries(press78_analog_oversampled_probe PRIVATE Protocodus::DSP)
     add_executable(press78_chorus_probe Tools/ChorusProbe.cpp)
     target_link_libraries(press78_chorus_probe PRIVATE Press78DSP)
     add_executable(press78_circuit_noise_probe Tools/CircuitNoiseProbe.cpp)
