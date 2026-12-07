@@ -1,9 +1,8 @@
 #pragma once
-#include "AnalogFilter.h"
+#include "ProtocodusDSP/Filters/AnalogFilter.h"
+#include "ProtocodusDSP/Math/Complex.h"
 
 #include <array>
-#include <cmath>
-#include <complex>
 
 namespace press78 {
 // The BBD chorus's analog wet path, from the Yamaha PSS-270 schematic
@@ -45,15 +44,15 @@ public:
         const std::array<double, 3> preA{1.0, c1 * r1 + c2 * rb + c1 * rb, c1 * r1 * c2 * rb};
         const double t = c0 * rp, b1 = cg * (ra + rbk), b2 = ra * rbk * cf * cg;
         const std::array<double, 4> postA{1.0, b1 + t + rp * cg, b2 + b1 * t + rp * rbk * cf * cg, b2 * t};
-        const double gain = std::abs(response(preB, preA, t, postA, 1000.0));
-        pre_.design(preB, preA, sampleRate, 4350.0);
-        post_.design({0.0, t / gain, 0.0, 0.0}, postA, sampleRate, 2532.5);
-        inverter_.design({1.0, 0.0}, {1.0, ri * ci}, sampleRate, 15392.0);
+        const double gain = protocodus::dsp::math::Abs(response(preB, preA, t, postA, 1000.0));
+        pre_.Design(preB, preA, sampleRate, 4350.0);
+        post_.Design({0.0, t / gain, 0.0, 0.0}, postA, sampleRate, 2532.5);
+        inverter_.Design({1.0, 0.0}, {1.0, ri * ci}, sampleRate, 15392.0);
         // Group delay at 1 kHz from the phase slope of the analog pair.
         const double dw = 2.0 * kPi;
-        delaySeconds_ = -std::arg(response(preB, preA, t, postA, 1001.0) / response(preB, preA, t, postA, 999.0)) / (2.0 * dw);
+        delaySeconds_ = -protocodus::dsp::math::Arg(response(preB, preA, t, postA, 1001.0) / response(preB, preA, t, postA, 999.0)) / (2.0 * dw);
     }
-    void reset() noexcept { pre_.reset(); post_.reset(); inverter_.reset(); silent_ = true; }
+    void reset() noexcept { pre_.Reset(); post_.Reset(); inverter_.Reset(); silent_ = true; }
     double delaySeconds() const noexcept { return delaySeconds_; }
     // Returns the in-phase wet signal. antiPhase receives it through the
     // inverter's pole; the caller applies the inversion's sign.
@@ -61,27 +60,27 @@ public:
         if (silent_) {
             if (bbdOutput == 0.0) { antiPhase = 0.0; return 0.0; }
             silent_ = false;
-        } else if (bbdOutput == 0.0 && pre_.settled() && post_.settled() && inverter_.settled()) {
+        } else if (bbdOutput == 0.0 && pre_.Settled() && post_.Settled() && inverter_.Settled()) {
             reset();
             antiPhase = 0.0;
             return 0.0;
         }
-        const double wet = post_.process(pre_.process(bbdOutput));
-        antiPhase = inverter_.process(wet);
+        const double wet = post_.Process(pre_.Process(bbdOutput));
+        antiPhase = inverter_.Process(wet);
         return wet;
     }
 
 private:
     static constexpr double kPi = 3.14159265358979323846;
-    static std::complex<double> response(const std::array<double, 3>& preB, const std::array<double, 3>& preA,
-                                         double postB, const std::array<double, 4>& postA, double hz) noexcept {
-        const std::complex<double> s(0.0, 2.0 * kPi * hz);
+    static protocodus::dsp::math::Complex response(const std::array<double, 3>& preB, const std::array<double, 3>& preA,
+                                                   double postB, const std::array<double, 4>& postA, double hz) noexcept {
+        const protocodus::dsp::math::Complex s(0.0, 2.0 * kPi * hz);
         return (preB[1] * s) / (preA[0] + preA[1] * s + preA[2] * s * s)
              * (postB * s) / (postA[0] + postA[1] * s + postA[2] * s * s + postA[3] * s * s * s);
     }
-    AnalogFilter<2> pre_{};
-    AnalogFilter<3> post_{};
-    AnalogFilter<1> inverter_{};
+    protocodus::dsp::filters::AnalogFilter<2> pre_{};
+    protocodus::dsp::filters::AnalogFilter<3> post_{};
+    protocodus::dsp::filters::AnalogFilter<1> inverter_{};
     double delaySeconds_ = 0.0;
     bool silent_ = true;
 };

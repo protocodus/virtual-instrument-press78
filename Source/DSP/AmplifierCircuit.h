@@ -1,9 +1,12 @@
 #pragma once
-#include "AnalogFilter.h"
+#include "FastMath.h"
+#include "ProtocodusDSP/Control/Smoother.h"
+#include "ProtocodusDSP/Filters/AnalogFilter.h"
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 
 namespace press78 {
 // The power amplifier after the volume slider and the two jacks it feeds.
@@ -111,9 +114,9 @@ namespace press78 {
 class FiveVoltSupply {
 public:
     void prepare(double sampleRate) noexcept {
-        heldDecay_ = std::exp(-1.0 / (sampleRate * 75.0 * 100e-6));
-        freeDecay_ = std::exp(-1.0 / (sampleRate * 150.0 * 100e-6));
-        biasDecay_ = std::exp(-1.0 / (sampleRate * 1.1e3 * 100e-6));
+        heldDecay_ = protocodus::dsp::math::Exp(-1.0 / (sampleRate * 75.0 * 100e-6));
+        freeDecay_ = protocodus::dsp::math::Exp(-1.0 / (sampleRate * 150.0 * 100e-6));
+        biasDecay_ = protocodus::dsp::math::Exp(-1.0 / (sampleRate * 1.1e3 * 100e-6));
     }
     void settle(double rail) noexcept {
         node_ = restNode(rail);
@@ -159,29 +162,29 @@ public:
         // |b0 + b1/z|^2 / |1 + a/z|^2 meeting the three targets reduces to
         // A a^2 + B a + A = 0, whose roots are reciprocal; the stable one is used.
         const double matchHz = std::min(15000.0, 0.4 * sampleRate);
-        const double gm = power(matchHz), gn = power(0.5 * sampleRate), c = std::cos(2.0 * pi * matchHz / sampleRate);
+        const double gm = power(matchHz), gn = power(0.5 * sampleRate), c = protocodus::dsp::math::Cos(2.0 * pi * matchHz / sampleRate);
         const double qa = 0.5 * ((1.0 + c) + gn * (1.0 - c)) - gm;
         const double qb = (1.0 + c) - gn * (1.0 - c) - 2.0 * gm * c;
-        const double q = -0.5 * (qb + std::copysign(std::sqrt(std::max(0.0, qb * qb - 4.0 * qa * qa)), qb));
+        const double q = -0.5 * (qb + protocodus::dsp::math::Copysign(protocodus::dsp::math::Sqrt(std::max(0.0, qb * qb - 4.0 * qa * qa)), qb));
         const double a = q == 0.0 ? 0.0 : qa / q;
-        const double rise = 1.0 + a, fall = std::sqrt(gn) * (1.0 - a);
+        const double rise = 1.0 + a, fall = protocodus::dsp::math::Sqrt(gn) * (1.0 - a);
         for (auto& t : treble_) t = {0.5 * (rise + fall), 0.5 * (rise - fall), a};
         // H = sC Z / (1 + sC Z) with Z = Re + sL / (1 + sL/Res + s^2 L Cm).
         constexpr double re = 3.4, fs = 110.0, qms = 5.61, qes = 2.8;
         constexpr double ws = 2.0 * pi * fs, res = re * qms / qes, lces = re / (ws * qes), cmes = qes / (ws * re);
         constexpr double b1 = output * re, b2 = output * lces * (re / res + 1.0), b3 = output * re * lces * cmes;
-        speaker_[0].design({0.0, b1, b2, b3}, {1.0, lces / res + b1, lces * cmes + b2, b3}, sampleRate, fs);
+        speaker_[0].Design({0.0, b1, b2, b3}, {1.0, lces / res + b1, lces * cmes + b2, b3}, sampleRate, fs);
         speaker_[1] = speaker_[0];
         const double midTau = (series + headphone) / (1.0 / output + 2.0 / sleeve);
         const double sideTau = (series + headphone) * output;
-        phonesMid_.design({0.0, midTau}, {1.0, midTau}, sampleRate, 1.0 / (2.0 * pi * midTau));
-        phonesSide_.design({0.0, sideTau}, {1.0, sideTau}, sampleRate, 1.0 / (2.0 * pi * sideTau));
+        phonesMid_.Design({0.0, midTau}, {1.0, midTau}, sampleRate, 1.0 / (2.0 * pi * midTau));
+        phonesSide_.Design({0.0, sideTau}, {1.0, sideTau}, sampleRate, 1.0 / (2.0 * pi * sideTau));
         twiceRate_ = 2.0 * sampleRate;
         loadSlider(wiper_);
-        voltsPerUnit_ = std::pow(10.0, 44.5 / 20.0) / 11.0;
+        voltsPerUnit_ = protocodus::dsp::math::DecibelsToGain(44.5) / 11.0;
         fadeStep_ = 1.0 / (0.005 * sampleRate);
-        idleSmoothing_ = 1.0 - std::exp(-1.0 / (0.005 * sampleRate));
-        adaptorDecay_ = std::exp(-1.0 / (sampleRate * 6.4 * 470e-6));
+        idleSmoothing_ = 1.0 - protocodus::dsp::math::Exp(-1.0 / (0.005 * sampleRate));
+        adaptorDecay_ = protocodus::dsp::math::Exp(-1.0 / (sampleRate * 6.4 * 470e-6));
         fiveVolt_.prepare(sampleRate);
         rate_ = sampleRate;
         setCells(depletion_);
@@ -221,7 +224,7 @@ public:
         // without pow's library call.
         const double t = s - 1.0;
         if (t < 1e-5) return 1.0 + t * (-0.1 + t * (0.055 - 0.0385 * t));
-        return std::pow(s, -0.1);
+        return protocodus::dsp::math::Pow(s, -0.1);
     }
     // Moves left and right from the slider towards the AUX and headphone
     // outputs by their mix weights. Every path runs at all times, so a jack
@@ -252,7 +255,7 @@ public:
         double auxL = l, auxR = r, phonesL = l, phonesR = r;
         clipMix_ = target_ > clipMix_ ? std::min(target_, clipMix_ + fadeStep_) : std::max(target_, clipMix_ - fadeStep_);
         if (clipMix_ > 0.0) {
-            idle_ = fast_math::abs(idleTarget_ - idle_) < 1e-12 ? idleTarget_ : idle_ + (idleTarget_ - idle_) * idleSmoothing_;
+            idle_ = protocodus::dsp::control::SettlingGlide(idle_, idleTarget_, idleSmoothing_);
             const double volts = voltsPerUnit_ * wiper, dip = idle_ - rail_;
             const double auxBelow = 3.66 + 0.376 * (idle_ - 9.0), auxAbove = std::max(0.1, auxBelow - 0.752 * dip);
             const double phonesBelow = 0.5 * idle_ - 0.51, phonesAbove = std::max(0.1, phonesBelow - dip);
@@ -274,12 +277,12 @@ public:
                 phonesL = l + clipMix_ * (phonesL - l); phonesR = r + clipMix_ * (phonesR - r);
             }
         }
-        const double auxLeft = speaker_[0].process(auxL);
+        const double auxLeft = speaker_[0].Process(auxL);
         double auxRight = auxLeft;
-        if (monoState_) speaker_[1].copyStateFrom(speaker_[0]);
-        else auxRight = speaker_[1].process(auxR);
-        const double mid = phonesMid_.process(0.5 * (phonesL + phonesR));
-        const double side = monoState_ ? 0.0 : phonesSide_.process(0.5 * (phonesL - phonesR));
+        if (monoState_) speaker_[1].CopyStateFrom(speaker_[0]);
+        else auxRight = speaker_[1].Process(auxR);
+        const double mid = phonesMid_.Process(0.5 * (phonesL + phonesR));
+        const double side = monoState_ ? 0.0 : phonesSide_.Process(0.5 * (phonesL - phonesR));
         left += auxMix * (auxLeft - left) + phonesMix * (mid + side - left);
         right = monoState_ ? left : right + auxMix * (auxRight - right) + phonesMix * (mid - side - right);
     }
@@ -302,7 +305,7 @@ private:
         const double t = (loaded(kCells[i]) - target) / (loaded(kCells[i]) - loaded(kCells[i + 1]));
         cellVolts_ = kCells[i].volts + t * (kCells[i + 1].volts - kCells[i].volts);
         cellOhms_ = kCells[i].ohms + t * (kCells[i + 1].ohms - kCells[i].ohms);
-        batteryDecay_ = std::exp(-1.0 / (rate_ * cellOhms_ * 470e-6));
+        batteryDecay_ = protocodus::dsp::math::Exp(-1.0 / (rate_ * cellOhms_ * 470e-6));
     }
     // The rail, the +5 V node and the mixer bias at rest on the idle rail.
     void settle() noexcept {
@@ -311,7 +314,7 @@ private:
     }
     // The rail's source voltage while it delivers amps.
     double supplyVolts(double amps) const noexcept {
-        return source_ == 2 ? 16.5 - 6.4 * amps - (0.969 + 0.171 * std::log10(amps)) : cellVolts_ - cellOhms_ * amps;
+        return source_ == 2 ? 16.5 - 6.4 * amps - (0.969 + 0.171 * protocodus::dsp::math::Log10(amps)) : cellVolts_ - cellOhms_ * amps;
     }
     // (top / pot)(1 + s pot C)/(1 + s top C) turns the unloaded pot's high-pass
     // into the loaded one; top is the resistance the coupling capacitor sees.
@@ -325,7 +328,7 @@ private:
         // r a^2 - (r pot - load) a - r pot load = 0; this root form stays exact
         // as r goes to 0.
         const double b = r * pot - load;
-        const double below = 2.0 * r * pot * load / (std::sqrt(b * b + 4.0 * r * r * pot * load) - b);
+        const double below = 2.0 * r * pot * load / (protocodus::dsp::math::Sqrt(b * b + 4.0 * r * r * pot * load) - b);
         const double top = pot - below + below * load / (below + load);
         const double ratio = top / pot, k = twiceRate_ * top * coupling;
         for (auto& t : slider_) { t.b0 = (ratio + k) / (1.0 + k); t.b1 = (ratio - k) / (1.0 + k); t.a = (1.0 - k) / (1.0 + k); }
@@ -333,14 +336,14 @@ private:
     void clearFilters() noexcept {
         for (auto& t : slider_) t.x1 = t.y1 = 0.0;
         for (auto& t : treble_) t.x1 = t.y1 = 0.0;
-        for (auto& f : speaker_) f.reset();
-        phonesMid_.reset(); phonesSide_.reset();
+        for (auto& f : speaker_) f.Reset();
+        phonesMid_.Reset(); phonesSide_.Reset();
         silent_ = true; monoState_ = true;
     }
     bool filtersSettled() const noexcept {
         for (const auto& t : slider_) if (!fast_math::settled(t.x1) || !fast_math::settled(t.y1)) return false;
         for (const auto& t : treble_) if (!fast_math::settled(t.x1) || !fast_math::settled(t.y1)) return false;
-        return speaker_[0].settled() && speaker_[1].settled() && phonesMid_.settled() && phonesSide_.settled();
+        return speaker_[0].Settled() && speaker_[1].Settled() && phonesMid_.Settled() && phonesSide_.Settled();
     }
     struct FirstOrder {
         double b0 = 1.0, b1 = 0.0, a = 0.0, x1 = 0.0, y1 = 0.0;
@@ -360,7 +363,7 @@ private:
     double depletion_ = 0.0, cellVolts_ = 9.54, cellOhms_ = 1.35;
     double target_ = 0.0, clipMix_ = 0.0, idleTarget_ = 0.0, idle_ = 0.0, rail_ = 0.0;
     FiveVoltSupply fiveVolt_{};
-    std::array<AnalogFilter<3>, 2> speaker_{};
-    AnalogFilter<1> phonesMid_{}, phonesSide_{};
+    std::array<protocodus::dsp::filters::AnalogFilter<3>, 2> speaker_{};
+    protocodus::dsp::filters::AnalogFilter<1> phonesMid_{}, phonesSide_{};
 };
 } // namespace press78

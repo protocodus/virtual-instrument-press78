@@ -5,6 +5,7 @@
 // Outer FIR:129 taps; inner FIR:65 taps. Explicit roundtrip FIR delay:80 host frames.
 // No noise sources, allocations, input-dependent configuration, or per-block reset.
 #include "AnalogOutput.h"
+#include "ProtocodusDSP/Math/Builtins.h"
 #include <array>
 #include <algorithm>
 #include <cstddef>
@@ -170,7 +171,7 @@ public:
           downInner_(analog_oversampling_detail::innerOdd),
           downOuter_(analog_oversampling_detail::outerOdd) {}
     void prepare(double hostRate) noexcept {
-        const double rate=std::isfinite(hostRate)?std::clamp(hostRate,8000.0,192000.0):48000.0;
+        const double rate=protocodus::dsp::math::IsFinite(hostRate)?std::clamp(hostRate,8000.0,192000.0):48000.0;
         analog_.prepare(rate*4.0);reset();
     }
     void reset() noexcept {upOuter_.reset();upInner_.reset();downInner_.reset();downOuter_.reset();analog_.reset();}

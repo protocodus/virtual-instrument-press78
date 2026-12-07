@@ -4,9 +4,11 @@
 #include "FirmwareLevel.h"
 #include "HardwareCharacter.h"
 #include "FastMath.h"
+#include "ProtocodusDSP/Control/Smoother.h"
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
 
 #include <algorithm>
-#include <cmath>
 #include <limits>
 
 namespace press78 {
@@ -46,19 +48,14 @@ constexpr int kMode99VelocitySteps[31] = {3, 4, 5, 6, 7, 9, 10, 12, 13, 15, 17, 
 double mode99VelocityLevel(int velocity, double carrierGain = 0.8) noexcept {
     int addend = 31;
     for (const int step : kMode99VelocitySteps) if (velocity >= step) --addend;
-    const double level = std::pow(10.0, -addend * 0.75 / 20.0);
+    const double level = protocodus::dsp::math::DecibelsToGain(-addend * 0.75);
     if (carrierGain <= 0.0) return level;
-    const double minCarrierGain = 0.8 * std::pow(10.0, -127.0 * 0.75 / 20.0);
+    const double minCarrierGain = 0.8 * protocodus::dsp::math::DecibelsToGain(-127.0 * 0.75);
     return std::min(1.0, std::max(level, minCarrierGain / carrierGain));
 }
 
 void smoothTo(double& value, double target, double coeff) noexcept {
-    // Most smoothed controls sit at their target. Then the step below adds a
-    // zero and the snap assigns target (turning -0 into +0 or back exactly as
-    // the snap would), so assigning it at once is the same result.
-    if (value == target) { value = target; return; }
-    value += (target - value) * coeff;
-    if (fast_math::abs(target - value) <= 1e-12) value = target;
+    value = protocodus::dsp::control::SettlingGlide(value, target, coeff);
 }
 
 // The firmware shifts the glide offset right three times into the
@@ -66,7 +63,7 @@ void smoothTo(double& value, double target, double coeff) noexcept {
 int heardGlideSteps(int offset) noexcept { return offset >= 0 ? offset / 8 : -((7 - offset) / 8); }
 
 double bounded(double x, double low, double high, double fallback) noexcept {
-    return std::isfinite(x) ? std::clamp(x, low, high) : fallback;
+    return protocodus::dsp::math::IsFinite(x) ? std::clamp(x, low, high) : fallback;
 }
 double rate(int value, int scaling, int note) noexcept {
     if (value == 0) return 0.0;
@@ -75,33 +72,33 @@ double rate(int value, int scaling, int note) noexcept {
 double level(const Operator& op, int midi) noexcept {
     if (op.tl >= 99) return 0.0;
     const int value = midi >= 60 ? op.lksHi : op.lksLo;
-    double distance = std::abs(midi - 60), slope = 0.0;
+    double distance = midi >= 60 ? midi - 60 : 60 - midi, slope = 0.0;
     if (midi >= 60) {
         constexpr double slopes[16] = {0, -3, -2, -1, 1, 2, 3, 5, 6, 8, 10, 3, 4.5, 6.5, 8.5, 10.5};
         slope = slopes[value];
-        if (value >= 11) distance = 36.0 * std::pow(distance / 36.0, 1.5);
+        if (value >= 11) distance = 36.0 * protocodus::dsp::math::Pow(distance / 36.0, 1.5);
     } else {
         slope = value == 0 ? 0.0 : (value < 8 ? value - 8 : value - 7);
     }
-    return std::min(4.0, std::pow(10.0, -(op.tl * 0.75 + slope * distance * 0.0625) / 20.0));
+    return std::min(4.0, protocodus::dsp::math::DecibelsToGain(-(op.tl * 0.75 + slope * distance * 0.0625)));
 }
 double firmwareLevel(const Operator& op, int midi) noexcept {
     const int command = firmware_level::command(op.tl, midi, (op.lksHi << 4) | op.lksLo);
     // The signed lookup and saturation are the keyboard program's.
     // This decibel transfer and silence boundary remain the existing model.
-    return command >= 99 ? 0.0 : std::pow(10.0, -(command * 0.75) / 20.0);
+    return command >= 99 ? 0.0 : protocodus::dsp::math::DecibelsToGain(-command * 0.75);
 }
 double step(const Operator& op, int note, double rate) noexcept {
-    const double base = 440.0 * std::pow(2.0, (note - 69) / 12.0);
+    const double base = 440.0 * protocodus::dsp::math::Exp2((note - 69) / 12.0);
     const double ratio = op.mul == 0 ? 0.5 : static_cast<double>(op.mul);
     const double cents = (op.dt2 ? 600.0 : 0.0) + op.dt1 * 1.5;
-    return tau * base * ratio * std::pow(2.0, cents / 1200.0) / rate;
+    return tau * base * ratio * protocodus::dsp::math::Exp2(cents / 1200.0) / rate;
 }
 double originalStep(const Operator& op, int note, int steps, double rate) noexcept {
     const double base = firmware_pitch::frequency(note, steps);
     const double ratio = op.mul == 0 ? 0.5 : static_cast<double>(op.mul);
     const double cents = (op.dt2 ? 600.0 : 0.0) + op.dt1 * 1.5;
-    return tau * base * ratio * std::pow(2.0, cents / 1200.0) / rate;
+    return tau * base * ratio * protocodus::dsp::math::Exp2(cents / 1200.0) / rate;
 }
 double wave(double phase, int shape) noexcept {
     const double s = fast_math::sin(phase);
@@ -126,12 +123,17 @@ Operator sanitize(Operator op) noexcept {
 }
 double softBound(double x) noexcept {
     const double a = fast_math::abs(x);
-    return a <= 0.9 ? x : fast_math::copysign(0.9 + 0.1 * std::tanh((a - 0.9) / 0.1), x);
+    return a <= 0.9 ? x : fast_math::copysign(0.9 + 0.1 * protocodus::dsp::math::Tanh((a - 0.9) / 0.1), x);
 }
 double wrapTau(double x) noexcept {
     if (x >= 0.0 && x < tau) return x;
     if (x >= tau && x < 2.0 * tau) return x - tau;
-    return std::fmod(x, tau);
+    double r = x - tau * protocodus::dsp::math::Trunc(x / tau);
+    if (x >= 0.0) {
+        if (r < 0.0) r += tau;
+        if (r >= tau) r -= tau;
+    }
+    return r;
 }
 } // namespace
 
@@ -223,9 +225,9 @@ void Press78Engine::Envelope::configure(const Operator& op, int midi, bool susta
     const double d1r = rate(op.d1r, op.rks, midi), d2r = rate(op.d2r, op.rks, midi);
     disabled = ar == 0.0;
     instantAttack = ar >= 63.0;
-    attackMul = std::exp(-std::log(1000.0) / std::max(1.0, tickRate * 8.0 * std::pow(2.0, -ar / 4.0)));
-    decay1 = d1r == 0.0 ? 0.0 : 96.0 / (tickRate * 48.0 * std::pow(2.0, -d1r / 4.0));
-    decay2 = d2r == 0.0 ? 0.0 : 96.0 / (tickRate * 48.0 * std::pow(2.0, -d2r / 4.0));
+    attackMul = protocodus::dsp::math::Exp(-protocodus::dsp::math::Log(1000.0) / std::max(1.0, tickRate * 8.0 * protocodus::dsp::math::Exp2(-ar / 4.0)));
+    decay1 = d1r == 0.0 ? 0.0 : 96.0 / (tickRate * 48.0 * protocodus::dsp::math::Exp2(-d1r / 4.0));
+    decay2 = d2r == 0.0 ? 0.0 : 96.0 / (tickRate * 48.0 * protocodus::dsp::math::Exp2(-d2r / 4.0));
     updateRelease(op, midi, sustain, tickRate);
     target = op.d1l == 15 ? 93.0 : op.d1l * 3.0;
     cachedGain = -1.0;
@@ -233,11 +235,11 @@ void Press78Engine::Envelope::configure(const Operator& op, int midi, bool susta
 
 void Press78Engine::Envelope::updateRelease(const Operator& op, int midi, bool sustain, double tickRate) noexcept {
     const double rr = rate(4 * (sustain ? op.srr : op.rr) + 2, op.rks, midi);
-    release = 96.0 / (tickRate * 48.0 * std::pow(2.0, -rr / 4.0));
+    release = 96.0 / (tickRate * 48.0 * protocodus::dsp::math::Exp2(-rr / 4.0));
     // Selected B uses each operator's unchanged native RR4/RKS transform.
     // Precompute at configuration/rate edits, not with pow/copies every tick.
     const double capRate = rate(4 * 4 + 2, op.rks, midi);
-    reverbRelease = 96.0 / (tickRate * 48.0 * std::pow(2.0, -capRate / 4.0));
+    reverbRelease = 96.0 / (tickRate * 48.0 * protocodus::dsp::math::Exp2(-capRate / 4.0));
 }
 
 double Press78Engine::Envelope::next(bool released, bool reverbKnee, bool needGain) noexcept {
@@ -311,7 +313,7 @@ void Press78Engine::Voice::updatePatch(const Patch& p, int keyLevelModel) noexce
     } else {
         modGain = level(p.modulator, note); carrierGain = level(p.carrier, note) * 0.8;
     }
-    feedback = p.feedback == 0 ? 0.0 : 4.0 * pi * std::pow(2.0, p.feedback - 7);
+    feedback = p.feedback == 0 ? 0.0 : 4.0 * pi * protocodus::dsp::math::PowerOfTwo(p.feedback - 7);
 }
 
 void Press78Engine::Voice::updateOriginalPitch(int steps) noexcept {
@@ -323,8 +325,8 @@ void Press78Engine::Voice::updateOriginalPitch(int steps) noexcept {
 
 void Press78Engine::Voice::updateVelocityPowers(double modExponent, double carExponent) noexcept {
     // Exponents 0 and 1 never read the cache, so they cost no pow.
-    if (modExponent != 0.0 && modExponent != 1.0) velModPower = std::pow(velocity, modExponent);
-    if (carExponent != 0.0 && carExponent != 1.0) velCarPower = std::pow(velocityLevel, carExponent);
+    if (modExponent != 0.0 && modExponent != 1.0) velModPower = protocodus::dsp::math::Pow(velocity, modExponent);
+    if (carExponent != 0.0 && carExponent != 1.0) velCarPower = protocodus::dsp::math::Pow(velocityLevel, carExponent);
 }
 
 void Press78Engine::Voice::updateRelease(bool sustain) noexcept {
@@ -360,13 +362,13 @@ double Press78Engine::Voice::next(const Controls& c, double pitchMultiplier, dou
         if (c.globalLfo) {
             if (!ctx.hasShapedGlobalLfo) {
                 const double raw = ctx.lazyGlobalLfo ? fast_math::sin(ctx.globalLfoPhase) : globalLfo;
-                ctx.shapedGlobalLfo = c.triangleLfo ? 2.0 / pi * std::asin(std::clamp(raw, -1.0, 1.0)) : raw;
+                ctx.shapedGlobalLfo = c.triangleLfo ? 2.0 / pi * protocodus::dsp::math::Asin(std::clamp(raw, -1.0, 1.0)) : raw;
                 ctx.hasShapedGlobalLfo = true;
             }
             lfoValue = ctx.shapedGlobalLfo;
         } else {
             lfoValue = fast_math::sin(lfoPhase);
-            if (c.triangleLfo) lfoValue = 2.0 / pi * std::asin(std::clamp(lfoValue, -1.0, 1.0));
+            if (c.triangleLfo) lfoValue = 2.0 / pi * protocodus::dsp::math::Asin(std::clamp(lfoValue, -1.0, 1.0));
         }
         hasLfo = true;
         return lfoValue;
@@ -418,7 +420,7 @@ double Press78Engine::Voice::next(const Controls& c, double pitchMultiplier, dou
         const double velMod = c.velocityToModulation == 0.0 ? 1.0
             : c.velocityToModulation == 1.0 ? velocity
             : c.velocityToModulation == ctx.velModExponent ? velModPower
-            : std::pow(velocity, c.velocityToModulation);
+            : protocodus::dsp::math::Pow(velocity, c.velocityToModulation);
         mod = wave(modPhase + feedback * (prev1 + prev2) * 0.5, patch.modulator.wave)
             * em * modGain * velMod * amM;
     }
@@ -428,7 +430,7 @@ double Press78Engine::Voice::next(const Controls& c, double pitchMultiplier, dou
         const double velCar = c.velocitySensitivity == 1.0 ? velocityLevel
             : c.velocitySensitivity == 0.0 ? 1.0
             : c.velocitySensitivity == ctx.velCarExponent ? velCarPower
-            : std::pow(velocityLevel, c.velocitySensitivity);
+            : protocodus::dsp::math::Pow(velocityLevel, c.velocitySensitivity);
         y = wave(carrierPhase + 8.0 * pi * c.modulationAmount * mod, patch.carrier.wave)
             * ec * carrierGain * velCar * amC;
     }
@@ -445,8 +447,8 @@ void Press78Engine::prepare(double sampleRate) noexcept {
     analog_.prepare(sampleRate_);
     chorusCircuit_.prepare(sampleRate_);
     amplifier_.prepare(sampleRate_);
-    gainSmoothing_ = 1.0 - std::exp(-1.0 / (sampleRate_ * 0.005));
-    dcCoefficient_ = std::exp(-tau * 10.0 / sampleRate_);
+    gainSmoothing_ = 1.0 - protocodus::dsp::math::Exp(-1.0 / (sampleRate_ * 0.005));
+    dcCoefficient_ = protocodus::dsp::math::Exp(-tau * 10.0 / sampleRate_);
     setControls(controls_);
     reset();
 }
@@ -497,7 +499,7 @@ void Press78Engine::setPatch(const Patch& patch, bool updateActive) noexcept {
     if (updateActive) for (auto& voice : voices_) if (voice.active) {
         voice.updatePatch(patch_, effectiveKeyLevelModel_);
         if (controls_.velocityCurve == 1) {
-            voice.velocityLevel = mode99VelocityLevel(static_cast<int>(std::lround(voice.velocity * 127.0)), voice.carrierGain);
+            voice.velocityLevel = mode99VelocityLevel(static_cast<int>(protocodus::dsp::math::Lround(voice.velocity * 127.0)), voice.carrierGain);
             voice.updateVelocityPowers(velModExponent_, velCarExponent_);
         }
         if (effectivePitchModel_ == 1) voice.updateOriginalPitch(pitchSteps_);
@@ -510,8 +512,9 @@ void Press78Engine::setPatch(const Patch& patch, bool updateActive) noexcept {
 
 void Press78Engine::setChorusTime(double seconds) noexcept {
     seconds = bounded(seconds, -1e6, 1e6, 0.0);
-    chorusPhase_ = std::fmod(tau * chorusRate_ * seconds, tau);
+    chorusPhase_ = wrapTau(tau * chorusRate_ * seconds);
     if (chorusPhase_ < 0.0) chorusPhase_ += tau;
+    if (chorusPhase_ >= tau) chorusPhase_ -= tau;
 }
 
 void Press78Engine::setControls(const Controls& controls) noexcept {
@@ -523,7 +526,7 @@ void Press78Engine::setControls(const Controls& controls) noexcept {
     applyPendingSustainMode();
     updatePitchControls();
     toneCoefficient_ = controls_.toneCutoffHz == 0.0 ? 0.0
-        : 1.0 - std::exp(-tau * std::min(controls_.toneCutoffHz, sampleRate_ * 0.45) / sampleRate_);
+        : 1.0 - protocodus::dsp::math::Exp(-tau * std::min(controls_.toneCutoffHz, sampleRate_ * 0.45) / sampleRate_);
     const int source = controls_.powerSupply == 0 ? 0 : controls_.powerSupply == 2 || controls_.power > 100 ? 2 : 1;
     amplifier_.setSupply(source, (100 - std::min(controls_.power, 100)) / 99.0);
     if (!hasProcessed_) {
@@ -721,7 +724,7 @@ void Press78Engine::applyPendingAllocationModel() noexcept {
 void Press78Engine::applyGlide(Voice& voice) noexcept {
     voice.glideSteps = heardGlideSteps(voice.glideOffset);
     if (effectivePitchModel_ == 1) voice.updateOriginalPitch(pitchSteps_);
-    else voice.glideMultiplier = std::pow(2.0, voice.glideSteps / 384.0);
+    else voice.glideMultiplier = protocodus::dsp::math::Exp2(voice.glideSteps / 384.0);
 }
 
 void Press78Engine::servicePortamento() noexcept {
@@ -763,10 +766,10 @@ void Press78Engine::setChipRate(int model) noexcept {
     chipRate_ = model == 1 ? kYm3420Rate : kInternalRate;
     resamplerDelay_ = kResamplerDelay * chipRate_ / kInternalRate;
     // 5 ms control smoothing; the legacy literal (5 ms to 1 ppm) stays bit for bit.
-    tickSmoothing_ = model == 1 ? 1.0 - std::exp(-1.0 / (chipRate_ * 0.005)) : 0.00415800184511004;
+    tickSmoothing_ = model == 1 ? 1.0 - protocodus::dsp::math::Exp(-1.0 / (chipRate_ * 0.005)) : 0.00415800184511004;
     portamentoServiceTicks_ = model == 1 ? kYm3420PortamentoServiceTicks
-        : static_cast<int>(std::lround(kPortamentoServiceSeconds * chipRate_));
-    fadeTicks_ = static_cast<int>(std::lround(0.001 * chipRate_)); // 1 ms steal fade.
+        : static_cast<int>(protocodus::dsp::math::Lround(kPortamentoServiceSeconds * chipRate_));
+    fadeTicks_ = static_cast<int>(protocodus::dsp::math::Lround(0.001 * chipRate_)); // 1 ms steal fade.
     // A switch waits for silence, so the history the new table reads is
     // near zero and the delay's 6.2-tick jump cannot be heard.
     buildResampler();
@@ -787,19 +790,19 @@ void Press78Engine::updatePitchControls() noexcept {
     if (effectivePitchModel_ == 0) {
         const double tune = controls_.masterTuneCents + controls_.hostTuneCents;
         // Preserve the legacy addition order and5ms continuous smoothing.
-        targetPitch_ = std::pow(2.0, (controls_.pitchBendSemitones * 100.0 + tune) / 1200.0);
+        targetPitch_ = protocodus::dsp::math::Exp2((controls_.pitchBendSemitones * 100.0 + tune) / 1200.0);
         return;
     }
     const int bend = controls_.midiPitchBend < 0
-        ? static_cast<int>(std::lround(controls_.pitchBendSemitones * 32.0))
+        ? static_cast<int>(protocodus::dsp::math::Lround(controls_.pitchBendSemitones * 32.0))
         : firmware_pitch::bendSteps(controls_.midiPitchBend >> 7, controls_.midiBendRange);
-    const int steps = bend + static_cast<int>(std::lround(controls_.masterTuneCents / 3.125));
+    const int steps = bend + static_cast<int>(protocodus::dsp::math::Lround(controls_.masterTuneCents / 3.125));
     if (steps != pitchSteps_) {
         pitchSteps_ = steps;
         for (auto& voice : voices_) if (voice.active) voice.updateOriginalPitch(steps);
         for (auto& tail : tails_) if (tail.remaining > 0) tail.voice.updateOriginalPitch(steps);
     }
-    targetPitch_ = std::pow(2.0, controls_.hostTuneCents / 1200.0);
+    targetPitch_ = protocodus::dsp::math::Exp2(controls_.hostTuneCents / 1200.0);
 }
 
 std::size_t Press78Engine::activeVoices() const noexcept {
@@ -809,7 +812,7 @@ std::size_t Press78Engine::activeVoices() const noexcept {
 }
 
 int Press78Engine::latencySamples() const noexcept {
-    return static_cast<int>(std::ceil(kResamplerDelay * sampleRate_ / kInternalRate));
+    return static_cast<int>(protocodus::dsp::math::Ceil(kResamplerDelay * sampleRate_ / kInternalRate));
 }
 
 void Press78Engine::buildResampler() noexcept {
@@ -830,8 +833,8 @@ void Press78Engine::buildResampler() noexcept {
         for (int j = 0; j < kSincTaps; ++j) {
             const double x = (j - 31) - frac;
             const double z = pi * x * cutoff;
-            const double s = std::abs(z) < 1e-12 ? 1.0 : std::sin(z) / z;
-            const double window = std::abs(x) >= 32.0 ? 0.0 : 0.42 + 0.5 * std::cos(pi * x / 32.0) + 0.08 * std::cos(tau * x / 32.0);
+            const double s = protocodus::dsp::math::Abs(z) < 1e-12 ? 1.0 : protocodus::dsp::math::Sin(z) / z;
+            const double window = protocodus::dsp::math::Abs(x) >= 32.0 ? 0.0 : 0.42 + 0.5 * protocodus::dsp::math::Cos(pi * x / 32.0) + 0.08 * protocodus::dsp::math::Cos(tau * x / 32.0);
             row[j] = cutoff * s * window;
             sum += row[j];
         }
@@ -986,7 +989,7 @@ void Press78Engine::output(double mono, double& left, double& right) noexcept {
         // Crossfade from the exact bypass to saturation so tiny drive values
         // approach the dry signal continuously instead of a hard tanh switch.
         const double amount = 1.0 + 15.0 * drive_;
-        mono += drive_ * (std::tanh(mono * amount) / amount - mono);
+        mono += drive_ * (protocodus::dsp::math::Tanh(mono * amount) / amount - mono);
     }
     delay_[delayWrite_] = mono;
     double side = 0.0, sideRight = 0.0;

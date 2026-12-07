@@ -1,12 +1,15 @@
 #include "Press78Instrument.h"
 
+#include "ProtocodusDSP/Control/Smoother.h"
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Math/FastMath.h"
+
 #include <algorithm>
-#include <cmath>
 
 namespace press78 {
 namespace {
 double bounded(double x, double low, double high, double fallback) noexcept {
-    return std::isfinite(x) ? std::clamp(x, low, high) : fallback;
+    return protocodus::dsp::math::IsFinite(x) ? std::clamp(x, low, high) : fallback;
 }
 } // namespace
 
@@ -23,7 +26,7 @@ void Press78Instrument::prepare(double sampleRate) noexcept {
     second_.prepare(sampleRate);
     // 5 ms smoothing for the Double blend, its spread and the drive's
     // compensation, so switching any of them never clicks.
-    smoothing_ = 1.0 - std::exp(-1.0 / (0.005 * primary_.sampleRate()));
+    smoothing_ = 1.0 - protocodus::dsp::math::Exp(-1.0 / (0.005 * primary_.sampleRate()));
     reset();
 }
 
@@ -49,7 +52,7 @@ void Press78Instrument::apply(Patch patch, Controls controls, const Performance&
     const double stageDriveDb = bounded(performance.stageDriveDb, 0.0, 12.0, 0.0);
     const int outputJack = std::clamp(controls.outputJack, 0, 2);
     const double factor = outputJack == 0 ? 1.0 :
-        std::min(std::pow(10.0, stageDriveDb / 20.0), 2.0 / std::max(gain, 1.0e-12));
+        std::min(protocodus::dsp::math::DecibelsToGain(stageDriveDb), 2.0 / std::max(gain, 1.0e-12));
     controls.masterGain = gain * factor;
     compensationTarget_ = 1.0 / factor;
     if (!soundStarted_) {
@@ -128,13 +131,10 @@ void Press78Instrument::render(float* left, float* right, std::size_t count) noe
     float secondLeft[kBlock]{}, secondRight[kBlock]{};
     if (secondReady_) second_.process(secondLeft, secondRight, count);
     for (std::size_t i = 0; i < count; ++i) {
-        compensation_ = fast_math::abs(compensationTarget_ - compensation_) < 1e-12 ? compensationTarget_
-            : compensation_ + (compensationTarget_ - compensation_) * smoothing_;
-        spread_ = fast_math::abs(spreadTarget_ - spread_) < 1e-12 ? spreadTarget_
-            : spread_ + (spreadTarget_ - spread_) * smoothing_;
+        compensation_ = protocodus::dsp::control::SettlingGlide(compensation_, compensationTarget_, smoothing_);
+        spread_ = protocodus::dsp::control::SettlingGlide(spread_, spreadTarget_, smoothing_);
         const double doubleTarget = doubleTarget_ ? 1.0 : 0.0;
-        doubleMix_ = fast_math::abs(doubleTarget - doubleMix_) < 1e-12 ? doubleTarget
-            : doubleMix_ + (doubleTarget - doubleMix_) * smoothing_;
+        doubleMix_ = protocodus::dsp::control::SettlingGlide(doubleMix_, doubleTarget, smoothing_);
         if (secondReady_) {
             // Each unit folds to mono; the pair is spread as mid and side.
             const double a = 0.5 * (left[i] + right[i]), b = 0.5 * (secondLeft[i] + secondRight[i]);

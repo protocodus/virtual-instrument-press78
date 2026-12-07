@@ -1,6 +1,6 @@
 #pragma once
 
-#include <cmath>
+#include "ProtocodusDSP/Math/FastMath.h"
 
 namespace press78::hardware_character {
 
@@ -21,7 +21,7 @@ constexpr double kBiasTanh = 0.13909244787845804;
 inline double output(double input, double above = kHeadroom, double below = kHeadroom) noexcept {
     if (input == 0.0) return input;
     const double headroom = input > 0.0 ? above : below;
-    const double t = std::tanh(input / headroom);
+    const double t = protocodus::dsp::math::Tanh(input / headroom);
     return headroom * t / (1.0 + kBiasTanh * t);
 }
 

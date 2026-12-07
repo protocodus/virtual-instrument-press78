@@ -5,57 +5,20 @@
 #include "OutputKernelTable.h"
 #include "OutputPhaseTable.h"
 #include "FastMath.h"
+#include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Oversampling/RateBridge.h"
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <limits>
 
 namespace press78::output_bus_detail {
-struct GridPosition {
-    std::uint64_t floor = 0, ceil = 0;
-    double fraction = 0;
-};
+using GridPosition = protocodus::dsp::oversampling::GridPosition;
 inline double validRate(double fs) noexcept {
-    return std::isfinite(fs) ? std::max(8000.,std::min(192000.,fs)) : 48000.;
+    return protocodus::dsp::math::IsFinite(fs) ? std::max(8000.,std::min(192000.,fs)) : 48000.;
 }
 inline GridPosition physicalPosition(std::uint64_t frame, double fs) noexcept {
-    fs=validRate(fs);
-    if(fs==std::floor(fs)) {
-        const auto rate=static_cast<std::uint64_t>(fs);
-        const auto seconds=frame/rate, remainder=frame%rate;
-        // Decompose before multiply. Saturation only beyond >12million years.
-        if(seconds>(std::numeric_limits<std::uint64_t>::max()-48000)/48000)
-            return {std::numeric_limits<std::uint64_t>::max()-1,std::numeric_limits<std::uint64_t>::max()-1,0};
-        const auto product=remainder*48000, quotient=product/rate, rem=product%rate;
-        const auto lower=seconds*48000+quotient;
-        return {lower,lower+(rem!=0),static_cast<double>(rem)/static_cast<double>(rate)};
-    }
-    static_assert(sizeof(double)==8 && std::numeric_limits<double>::is_iec559
-                  && std::numeric_limits<double>::digits==53,"Requires IEEE754 binary64");
-    std::uint64_t bits=0;std::memcpy(&bits,&fs,8);
-    const auto denominator=(bits&((1ULL<<52)-1))|(1ULL<<52);
-    const auto exponent=static_cast<unsigned>((bits>>52)&2047);
-    const auto shift=1075U-exponent; // 35..40 for supported positive rates.
-    const auto lowProduct=(frame&0xffffffffULL)*48000ULL;
-    const auto highProduct=(frame>>32)*48000ULL;
-    const auto productLow=lowProduct+(highProduct<<32);
-    const auto productHigh=(highProduct>>32)+(productLow<lowProduct);
-    const auto high=(productHigh<<shift)|(productLow>>(64-shift));
-    const auto low=productLow<<shift;
-    std::uint64_t remainder=0,quotient=0;bool overflow=false;
-    for(int bit=127;bit>=0;--bit) {
-        const auto digit=bit>=64?((high>>(bit-64))&1ULL):((low>>bit)&1ULL);
-        remainder=(remainder<<1)|digit; // <54bits, fits uint64.
-        if(remainder>=denominator) {
-            remainder-=denominator;
-            if(bit>=64)overflow=true;else quotient|=1ULL<<bit;
-        }
-    }
-    if(overflow || quotient>=std::numeric_limits<std::uint64_t>::max()-1)
-        return {std::numeric_limits<std::uint64_t>::max()-1,std::numeric_limits<std::uint64_t>::max()-1,0};
-    return {quotient,quotient+(remainder!=0),static_cast<double>(remainder)/static_cast<double>(denominator)};
+    return protocodus::dsp::oversampling::ComputeGridPosition(frame, validRate(fs), 48000ULL);
 }
 
 class OutputSRC {
@@ -63,7 +26,7 @@ public:
     static constexpr std::size_t kHistory=2048;
     void prepare(double fs) noexcept {
         rate_=validRate(fs); ratio_=std::min(1.,rate_/48000.);
-        half_=static_cast<int>(std::ceil(96./ratio_));
+        half_=static_cast<int>(protocodus::dsp::math::Ceil(96./ratio_));
         // Above 48 kHz rows depend only on the phase: half the rate reads the
         // same fractions at every other row.
         phases_=rate_==44100.?&kPhaseTable44100
@@ -194,14 +157,7 @@ public:
     double nominalLatencySeconds() const noexcept { return (32.+(direct_?0:src_.halfDelay()))/48000.; }
     int latencySamples() const noexcept {
         if(direct_)return engine_.latencySamples();
-        // Exact ceil(nominalTicks*hostRate/48000), including binary64 rates.
-        // Intermediate bounds: numerator<2^63, denominator<2^56.
-        std::uint64_t bits=0;std::memcpy(&bits,&rate_,8);
-        const auto significand=(bits&((1ULL<<52)-1))|(1ULL<<52);
-        const auto shift=1075U-static_cast<unsigned>((bits>>52)&2047);
-        const auto numerator=significand*static_cast<std::uint64_t>(32+src_.halfDelay());
-        const auto denominator=48000ULL<<shift;
-        return static_cast<int>(numerator/denominator+(numerator%denominator!=0));
+        return protocodus::dsp::oversampling::ExactLatencySamples(rate_, 48000ULL, 32 + src_.halfDelay());
     }
     const Patch& patch() const noexcept { return engine_.patch(); }
     const Controls& controls() const noexcept { return engine_.controls(); }
@@ -260,7 +216,7 @@ private:
     float protect(float value) noexcept {
         if(!fast_math::isfinite(value)){++nonfinite_;return 0;}
         const auto result=protectedSample(value,controls().outputLimit);
-        if(result!=value){++clipped_;delta_=std::max(delta_,std::abs(static_cast<double>(value)-result));}
+        if(result!=value){++clipped_;delta_=std::max(delta_,protocodus::dsp::math::Abs(static_cast<double>(value)-result));}
         return result;
     }
 };
