@@ -8,6 +8,7 @@
 #include "AmplifierCircuit.h"
 #include "ChorusCircuit.h"
 #include "FirmwareAllocation.h"
+#include "ProtocodusDSP/Filters/OnePole.h"
 
 // Independently written port of the documented PSS-780 behavioral experiment.
 // This is not a bit-exact YM3420/OPU emulator. No Yamaha firmware is included.
@@ -281,8 +282,8 @@ private:
     AmplifierCircuit amplifier_{};
     double recordedChorusMix_ = 0.0;  // Smoothed mode blend; no history reset.
     double chorusRate_ = 0.65, chorusDepth_ = 2.0, width_ = 1.0;
-    double dcInputL_ = 0.0, dcInputR_ = 0.0, dcOutputL_ = 0.0, dcOutputR_ = 0.0;
-    double dcCoefficient_ = 0.0, gainSmoothing_ = 0.0;
+    protocodus::dsp::filters::DcBlocker dcBlockerL_{}, dcBlockerR_{};
+    double gainSmoothing_ = 0.0;
     std::int64_t nextTick_ = 0;
     std::uint64_t serial_ = 0;
     double velModExponent_ = std::numeric_limits<double>::quiet_NaN();

@@ -135,6 +135,16 @@ double wrapTau(double x) noexcept {
     }
     return r;
 }
+
+double triangleFromPhase(double phase) noexcept {
+    double wrapped = wrapTau(phase);
+    if (wrapped < 0.0) wrapped += tau;
+    if (wrapped >= tau) wrapped -= tau;
+    const double q = wrapped * (2.0 / pi);
+    if (q < 1.0) return q;
+    if (q < 3.0) return 2.0 - q;
+    return q - 4.0;
+}
 } // namespace
 
 Patch decodeVoice(const std::array<std::uint8_t, 33>& b) noexcept {
@@ -361,14 +371,19 @@ double Press78Engine::Voice::next(const Controls& c, double pitchMultiplier, dou
         if (hasLfo) return lfoValue;
         if (c.globalLfo) {
             if (!ctx.hasShapedGlobalLfo) {
-                const double raw = ctx.lazyGlobalLfo ? fast_math::sin(ctx.globalLfoPhase) : globalLfo;
-                ctx.shapedGlobalLfo = c.triangleLfo ? 2.0 / pi * protocodus::dsp::math::Asin(std::clamp(raw, -1.0, 1.0)) : raw;
+                if (ctx.lazyGlobalLfo) {
+                    ctx.shapedGlobalLfo = c.triangleLfo ? triangleFromPhase(ctx.globalLfoPhase)
+                                                        : fast_math::sin(ctx.globalLfoPhase);
+                } else {
+                    ctx.shapedGlobalLfo = c.triangleLfo
+                        ? 2.0 / pi * protocodus::dsp::math::Asin(std::clamp(globalLfo, -1.0, 1.0))
+                        : globalLfo;
+                }
                 ctx.hasShapedGlobalLfo = true;
             }
             lfoValue = ctx.shapedGlobalLfo;
         } else {
-            lfoValue = fast_math::sin(lfoPhase);
-            if (c.triangleLfo) lfoValue = 2.0 / pi * protocodus::dsp::math::Asin(std::clamp(lfoValue, -1.0, 1.0));
+            lfoValue = c.triangleLfo ? triangleFromPhase(lfoPhase) : fast_math::sin(lfoPhase);
         }
         hasLfo = true;
         return lfoValue;
@@ -448,7 +463,11 @@ void Press78Engine::prepare(double sampleRate) noexcept {
     chorusCircuit_.prepare(sampleRate_);
     amplifier_.prepare(sampleRate_);
     gainSmoothing_ = 1.0 - protocodus::dsp::math::Exp(-1.0 / (sampleRate_ * 0.005));
-    dcCoefficient_ = protocodus::dsp::math::Exp(-tau * 10.0 / sampleRate_);
+    dcBlockerL_.Set(sampleRate_, 10.0);
+    dcBlockerR_.Set(sampleRate_, 10.0);
+    // Preserve unity midband gain of the physical 10 Hz coupling path
+    // (y = (x - x1) + r*y1) instead of DcBlocker's (1+r)/2 Nyquist norm.
+    dcBlockerL_.gain = dcBlockerR_.gain = 1.0;
     setControls(controls_);
     reset();
 }
@@ -485,7 +504,8 @@ void Press78Engine::reset() noexcept {
     chorusRate_ = controls_.chorusRateHz; chorusDepth_ = controls_.chorusDepthMs;
     width_ = controls_.stereoWidth;
     tone1_ = tone2_ = 0.0;
-    dcInputL_ = dcInputR_ = dcOutputL_ = dcOutputR_ = 0.0;
+    dcBlockerL_.Reset();
+    dcBlockerR_.Reset();
     delayWrite_ = 0; serial_ = 0;
     silentTicks_ = static_cast<std::uint16_t>(kHistory);
     silentDelay_ = static_cast<std::uint16_t>(kDelaySize);
@@ -691,7 +711,8 @@ void Press78Engine::allSoundOff() noexcept {
     chorusCircuit_.reset();
     amplifier_.reset();
     tone1_ = tone2_ = 0.0;
-    dcInputL_ = dcInputR_ = dcOutputL_ = dcOutputR_ = 0.0;
+    dcBlockerL_.Reset();
+    dcBlockerR_.Reset();
     silentTicks_ = static_cast<std::uint16_t>(kHistory);
     silentDelay_ = static_cast<std::uint16_t>(kDelaySize);
     pedal_ = false;
@@ -1000,13 +1021,13 @@ void Press78Engine::output(double mono, double& left, double& right) noexcept {
         filtered = chorusCircuit_.process(0.0, filteredRight);
     } else {
         silentDelay_ = mono == 0.0 ? static_cast<std::uint16_t>(silentDelay_ + 1) : 0;
-        const double sinPhase = fast_math::sin(chorusPhase_);
-        const double cosPhase = fast_math::cos(chorusPhase_);
+        double sinPhase = 0.0, cosPhase = 0.0;
+        protocodus::dsp::math::SinCos(chorusPhase_, sinPhase, cosPhase);
         if (chorusMix_ != 0.0 && width_ != 0.0) {
             const double depth = chorusDepth_ * 0.001 * sampleRate_;
             const double base = 0.012 * sampleRate_;
             const double a = readDelay(base + depth * sinPhase);
-            const double b = readDelay(base + depth * fast_math::sin(chorusPhase_ + pi * 0.5));
+            const double b = readDelay(base + depth * cosPhase);
             side = 0.5 * (a - b) * chorusMix_ * width_;
             sideRight = side;
         }
@@ -1031,14 +1052,24 @@ void Press78Engine::output(double mono, double& left, double& right) noexcept {
     delayWrite_ = (delayWrite_ + 1) & (kDelaySize - 1);
     chorusPhase_ = wrapTau(chorusPhase_ + tau * chorusRate_ / sampleRate_);
     if (controls_.dcBlock) {
-        if (left == 0.0 && dcInputL_ == 0.0 && fast_math::settled(dcOutputL_)) dcOutputL_ = 0.0;
-        if (right == 0.0 && dcInputR_ == 0.0 && fast_math::settled(dcOutputR_)) dcOutputR_ = 0.0;
-        const double l = left - dcInputL_ + dcCoefficient_ * dcOutputL_;
-        const double r = (left == right && dcInputL_ == dcInputR_ && dcOutputL_ == dcOutputR_)
-            ? l : right - dcInputR_ + dcCoefficient_ * dcOutputR_;
-        dcInputL_ = left; dcInputR_ = right; dcOutputL_ = l; dcOutputR_ = r;
-        left = l; right = r;
-    } else { dcInputL_ = left; dcInputR_ = right; dcOutputL_ = dcOutputR_ = 0.0; }
+        if (left == 0.0 && dcBlockerL_.x1 == 0.0) dcBlockerL_.Flush(fast_math::kSettledState);
+        if (right == 0.0 && dcBlockerR_.x1 == 0.0) dcBlockerR_.Flush(fast_math::kSettledState);
+        const bool sameState = (left == right)
+            && (dcBlockerL_.x1 == dcBlockerR_.x1)
+            && (dcBlockerL_.y1 == dcBlockerR_.y1);
+        left = dcBlockerL_.Process(left);
+        if (sameState) {
+            dcBlockerR_.x1 = dcBlockerL_.x1;
+            dcBlockerR_.y1 = dcBlockerL_.y1;
+            right = left;
+        } else {
+            right = dcBlockerR_.Process(right);
+        }
+    } else {
+        dcBlockerL_.x1 = left;
+        dcBlockerR_.x1 = right;
+        dcBlockerL_.y1 = dcBlockerR_.y1 = 0.0;
+    }
     smoothTo(auxMix_, controls_.outputJack == 1 ? 1.0 : 0.0, gainSmoothing_);
     smoothTo(phonesMix_, controls_.outputJack == 2 ? 1.0 : 0.0, gainSmoothing_);
     smoothTo(gain_, controls_.masterGain, gainSmoothing_);
