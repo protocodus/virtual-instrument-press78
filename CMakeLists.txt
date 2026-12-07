@@ -287,6 +287,7 @@ if(BUILD_TESTING)
         endif()
         add_executable(Press78DspFuzz Tests/DspFuzz.cpp ${PRESS78_DSP_SOURCES})
         target_include_directories(Press78DspFuzz PRIVATE Source Source/DSP)
+        target_link_libraries(Press78DspFuzz PRIVATE Protocodus::DSP)
         target_compile_options(Press78DspFuzz PRIVATE
             -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
         target_link_options(Press78DspFuzz PRIVATE -fsanitize=fuzzer,address,undefined)
