@@ -25,11 +25,14 @@ Eight of the 100 factory voices, one from each of eight families, rendered by th
 
 ## Version history
 
+### 1.0.7 — 2026-12-08 — ProtocodusDSP v0.26.0 adoption
+
+- Shared `ProtocodusDSP` math, filters (`Biquad`, `DelayLine`), Kaiser half-band stages, control smoothing (`SettlingGlide`, `OnePoleSmoother`), `Random` and sample-rate grid arithmetic replace local DSP duplicates and C math library dependencies across the engine and support modules; `CircuitNoise` now draws from `ProtocodusDSP::math::Random` (a different realization sequence with the same unit-variance RMS and spectral envelope). Across the eight demos below, `<= 1 LSB` at 24-bit (−138.5 dBFS peak) parity holds for all 8 demos, inaudible.
+
 ### Unreleased — 1.0.6 — the idle-waiting choices are settings
 
 - Pitch model, Original release policy, Original key scaling, Original voice allocation and Chip sample rate are no longer automatable in the plug-in. Each takes effect only once every voice and release tail has ended, so an automation lane could not act when it said; only a control that changes the sound at once may be automated. They stay parameters with the same ids: sessions, presets and the editor's Pitch model switch work as before; a host no longer offers them as automation targets. The sound is unchanged.
 - Saved rates and the tone filter no longer creep. The LFO, clock drift and chorus rates and the tone cutoff rose by a float step or two (under 1 ppm) each time a session was saved and reopened, and a value typed as text could read back as its neighbour, because the plug-in's travel-to-value conversion did not return its own values. It now does: a state saved, restored and saved again is identical. The change is far below hearing; it is what failed the full parameter matrix (Chorus rate at half travel) and the CLAP validator's text check.
-- Shared `ProtocodusDSP` math, filters, control smoothing, delay lines and sample-rate grid arithmetic replace the C math library and local duplicates across the engine; across the eight demos below, each differs by at most 1 LSB at 24-bit (−138.5 dBFS peak) from the previous build, inaudible.
 
 ### 1.0.5 — 2026-11-05 — less CPU, the same sound
 

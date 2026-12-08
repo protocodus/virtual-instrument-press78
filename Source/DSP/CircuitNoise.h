@@ -58,7 +58,7 @@ public:
         reset(seed);
     }
     void reset(std::uint32_t seed=0x7804558U) noexcept {
-        state_.fill(0.0);random_=protocodus::dsp::math::Random(seed?seed:0x7804558U);
+        state_.fill(0.0);random_=protocodus::dsp::math::Random(seed);
     }
     // Unit-variance independent PRNG innovations approximate white sources.
     // Uniform excitation reproduces the second-order circuit noise model;

@@ -6,7 +6,7 @@ Continuous states are scaled for conditioning; native prepare uses the bilinear
 transform. The reference RMS is one fixed continuous20–20kHz circuit integral.
 """
 from pathlib import Path
-import sys,json,hashlib
+import sys,json,hashlib,argparse
 import numpy as np
 from scipy import linalg,signal
 ROOT=Path(__file__).resolve().parents[1]
@@ -37,6 +37,9 @@ def matrices():
 
 
 def main():
+ parser=argparse.ArgumentParser(description=__doc__)
+ parser.add_argument('--check',action='store_true')
+ args=parser.parse_args()
  A,B,C,D,names=matrices()
  hz=np.geomspace(20,20000,1000);cov,_=noise_spectrum(hz)
  reference=float(np.sqrt(np.trapz(cov[:,0,0].real,hz)))
@@ -105,7 +108,7 @@ public:
         reset(seed);
     }
     void reset(std::uint32_t seed=0x7804558U) noexcept {
-        state_.fill(0.0);random_=protocodus::dsp::math::Random(seed?seed:0x7804558U);
+        state_.fill(0.0);random_=protocodus::dsp::math::Random(seed);
     }
     // Unit-variance independent PRNG innovations approximate white sources.
     // Uniform excitation reproduces the second-order circuit noise model;
@@ -139,6 +142,10 @@ private:
     protocodus::dsp::math::Random random_{0x7804558U};
 '''
  head+=arr('continuousA_',A)+arr('continuousB_',B)+arr('continuousC_',C)+arr('continuousD_',D)+'};\n} // namespace press78\n'
+ if args.check:
+  assert source.read_text()==head,'Stale CircuitNoise.h'
+  print('CircuitNoise.h is current')
+  return
  source.write_text(head)
  report={'kind':'Exact reduced MNA PSS480 white-noise network; related hardware only','temperature_kelvin':300,'opamp_en_v_per_sqrt_hz':1e-8,'states':12,'sources':names,'fixed_normalization_rms_v':reference,'reference_band_hz':[20,20000],'discretization':'bilinear; unit-variance innovations scaled sqrt(fs/2) for one-sided physical PSD; no per-rate gain correction','source_sha256':{str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in [ROOT/'Tools/reference/circuit/model.py',ROOT/'Tools/reference/circuit/output_stage.py',Path(__file__),source]},'rates':{}}
  for fs in [8000,44100,48000,96000,192000]:
