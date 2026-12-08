@@ -143,7 +143,9 @@ private:
 '''
  head+=arr('continuousA_',A)+arr('continuousB_',B)+arr('continuousC_',C)+arr('continuousD_',D)+'};\n} // namespace press78\n'
  if args.check:
-  assert source.read_text()==head,'Stale CircuitNoise.h'
+  if source.read_text()!=head:
+   sys.stderr.write('Stale CircuitNoise.h\n')
+   sys.exit(1)
   print('CircuitNoise.h is current')
   return
  source.write_text(head)

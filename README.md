@@ -27,7 +27,7 @@ Eight of the 100 factory voices, one from each of eight families, rendered by th
 
 ### 1.0.7 — 2026-12-08 — ProtocodusDSP v0.26.0 adoption
 
-- Shared `ProtocodusDSP` math, filters (`Biquad`, `DelayLine`), Kaiser half-band stages, control smoothing (`SettlingGlide`, `OnePoleSmoother`), `Random` and sample-rate grid arithmetic replace local DSP duplicates and C math library dependencies across the engine and support modules; `CircuitNoise` now draws from `ProtocodusDSP::math::Random` (a different realization sequence with the same unit-variance RMS and spectral envelope). Across the eight demos below, `<= 1 LSB` at 24-bit (−138.5 dBFS peak) parity holds for all 8 demos, inaudible.
+- Shared `ProtocodusDSP` math, filters (`Biquad`, `DelayLine`), control smoothing (`SettlingGlide`, `OnePoleSmoother`) and sample-rate grid arithmetic replace local DSP duplicates and C math library dependencies across the synth engine, while `KaiserHalfband*` stages cover the standalone 4x analog probe and `CircuitNoise.h` (built into the standalone `press78_circuit_noise_probe` tool, not the instrument runtime) now draws from `ProtocodusDSP::math::Random` (a different realization sequence with the same unit-variance RMS and spectral envelope). Across the eight demos below, `<= 1 LSB` at 24-bit (−138.5 dBFS peak) parity holds for all 8 demos, inaudible.
 
 ### Unreleased — 1.0.6 — the idle-waiting choices are settings
 
