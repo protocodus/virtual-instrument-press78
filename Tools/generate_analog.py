@@ -34,11 +34,13 @@ def main():
     coefficients=',\n'.join('        {{'+','.join(format(v,'.17g') for v in row)+'}}' for row in sos)
     header='''#pragma once
 #include <array>
-#include <cmath>
+#include "FastMath.h"
+#include "ProtocodusDSP/Filters/Biquad.h"
 
 namespace press78 {
-// Generated from the frozen Python MNA: PSS480 buffer/preamp, volume-pot top.
-// Related-hardware surrogate, not a recovered PSS780 analog board or DAC.
+// Generated from the frozen Python MNA: PSS480 buffer/preamp, volume-pot top,
+// with the 4558DV (NJM4558) 47k/220pF active mixer stage shared by the
+// PSS-780 XE422 AM board (Docs/research/target-am-board-2026-10-19.md).
 // Six stable SOS implement trapezoidal integration of the linear circuit.
 class AnalogOutput {
 public:
@@ -55,27 +57,36 @@ public:
                 const double r=(s[k]-s[k+1]+s[k+2])*ratio*ratio;
                 t[k]=p+q+r;t[k+1]=2.0*(p-r);t[k+2]=p-q+r;
             }
-            for(unsigned j=0;j<6;++j)sections_[n][j]=t[j]/t[3];
+            sections_[n].b0=t[0]/t[3];
+            sections_[n].b1=t[1]/t[3];
+            sections_[n].b2=t[2]/t[3];
+            sections_[n].a1=t[4]/t[3];
+            sections_[n].a2=t[5]/t[3];
         }
         reset();
     }
-    void reset() noexcept {for(auto& pair:state_)pair={0.0,0.0};}
+    void reset() noexcept {for(auto& s:sections_)s.Clear();silent_=true;}
     double process(double input) noexcept {
-        for(unsigned n=0;n<6;++n) {
-            const auto& s=sections_[n];auto& z=state_[n];
-            const double output=s[0]*input+z[0];
-            z[0]=s[1]*input-s[4]*output+z[1];
-            z[1]=s[2]*input-s[5]*output;
-            input=output;
+        if(silent_) {
+            if(input==0.0)return 0.0;
+            silent_=false;
         }
+        // A section settles once its input is exactly zero (FastMath.h).
+        bool silent=input==0.0;
+        for(auto& s:sections_) {
+            if(input==0.0&&fast_math::settled(s.z1)&&fast_math::settled(s.z2)) s.Clear();
+            silent=silent&&s.z1==0.0&&s.z2==0.0;
+            input=s.Process(input);
+        }
+        silent_=silent;
         return input;
     }
 private:
     inline static constexpr std::array<std::array<double,6>,6> reference_{{
 COEFFICIENTS
     }};
-    std::array<std::array<double,6>,6> sections_{};
-    std::array<std::array<double,2>,6> state_{};
+    std::array<protocodus::dsp::filters::Biquad,6> sections_{};
+    bool silent_=true;
 };
 } // namespace press78
 '''.replace('COEFFICIENTS',coefficients)
@@ -91,11 +102,12 @@ COEFFICIENTS
         error=float(np.max(abs(a-b)))
         assert error<1e-7,(rate,error)
         rows.append({'sample_rate':rate,'max_complex_transfer_error':error})
-    result={'passed':True,'scope':'Frozen MNA transfer and analytic sample-rate conversion; circuit transfer to PSS780 remains unverified.',
-            'rows':rows,'source_sha256':{str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
-                for p in [ROOT/'Tools/reference/circuit/model.py',Path(__file__),target]}}
-    out=ROOT/'Tests/results';out.mkdir(parents=True,exist_ok=True)
-    (out/'analog-coefficients.json').write_text(json.dumps(result,indent=2)+'\n')
+    if not args.check:
+        result={'passed':True,'scope':'Frozen MNA transfer and analytic sample-rate conversion; circuit transfer to PSS780 remains unverified.',
+                'rows':rows,'source_sha256':{str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in [ROOT/'Tools/reference/circuit/model.py',Path(__file__),target]}}
+        out=ROOT/'Tests/results';out.mkdir(parents=True,exist_ok=True)
+        (out/'analog-coefficients.json').write_text(json.dumps(result,indent=2)+'\n')
     print('12 rates: frozen analog transfer and sample-rate mapping passed')
 
 

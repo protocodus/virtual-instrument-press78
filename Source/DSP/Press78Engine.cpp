@@ -503,7 +503,8 @@ void Press78Engine::reset() noexcept {
     drive_ = controls_.drive; chorusMix_ = controls_.chorusMix;
     chorusRate_ = controls_.chorusRateHz; chorusDepth_ = controls_.chorusDepthMs;
     width_ = controls_.stereoWidth;
-    tone1_ = tone2_ = 0.0;
+    tone1_.Snap(0.0);
+    tone2_.Snap(0.0);
     dcBlockerL_.Reset();
     dcBlockerR_.Reset();
     delayWrite_ = 0; serial_ = 0;
@@ -710,7 +711,8 @@ void Press78Engine::allSoundOff() noexcept {
     analog_.reset();
     chorusCircuit_.reset();
     amplifier_.reset();
-    tone1_ = tone2_ = 0.0;
+    tone1_.Snap(0.0);
+    tone2_.Snap(0.0);
     dcBlockerL_.Reset();
     dcBlockerR_.Reset();
     silentTicks_ = static_cast<std::uint16_t>(kHistory);
@@ -1000,12 +1002,18 @@ void Press78Engine::output(double mono, double& left, double& right) noexcept {
     smoothTo(width_, controls_.stereoWidth, gainSmoothing_);
     if (controls_.toneCutoffHz != 0.0) {
         // A settled tail clears, as the circuit stages do (FastMath.h).
-        if (mono == 0.0 && fast_math::settled(tone1_)) tone1_ = 0.0;
-        if (tone1_ == 0.0 && fast_math::settled(tone2_)) tone2_ = 0.0;
-        tone1_ += currentToneCoefficient_ * (mono - tone1_);
-        tone2_ += currentToneCoefficient_ * (tone1_ - tone2_);
-        mono = tone2_;
-    } else { tone1_ = tone2_ = mono; }
+        if (mono == 0.0 && fast_math::settled(tone1_.current)) tone1_.Snap(0.0);
+        if (tone1_.current == 0.0 && fast_math::settled(tone2_.current)) tone2_.Snap(0.0);
+        const double coeff = 1.0 - currentToneCoefficient_;
+        tone1_.coeff = coeff;
+        tone2_.coeff = coeff;
+        tone1_.SetTarget(mono);
+        tone2_.SetTarget(tone1_.Next());
+        mono = tone2_.Next();
+    } else {
+        tone1_.Snap(mono);
+        tone2_.Snap(mono);
+    }
     if (drive_ > 0.0 && mono != 0.0) {
         // Crossfade from the exact bypass to saturation so tiny drive values
         // approach the dry signal continuously instead of a hard tanh switch.

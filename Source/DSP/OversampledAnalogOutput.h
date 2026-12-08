@@ -6,13 +6,13 @@
 // No noise sources, allocations, input-dependent configuration, or per-block reset.
 #include "AnalogOutput.h"
 #include "ProtocodusDSP/Math/Builtins.h"
+#include "ProtocodusDSP/Oversampling/LinearPhaseHalfband.h"
 #include <array>
-#include <algorithm>
 #include <cstddef>
 
 namespace press78 {
 namespace analog_oversampling_detail {
-inline constexpr std::array<double,64> outerOdd{{
+inline constexpr std::array<double,32> outerOdd{{
     -3.4792617429561784e-06,
     9.2363022181116061e-06,
     -1.9443370324263781e-05,
@@ -44,41 +44,9 @@ inline constexpr std::array<double,64> outerOdd{{
     -0.042957751267629914,
     0.06184304632946043,
     -0.1050030130896908,
-    0.31794243636178654,
-    0.31794243636178654,
-    -0.1050030130896908,
-    0.06184304632946043,
-    -0.042957751267629914,
-    0.032187144301065854,
-    -0.025129162473885643,
-    0.020094365855146474,
-    -0.016296775285385642,
-    0.013321705290846302,
-    -0.010929677222240863,
-    0.0089723856174607278,
-    -0.0073525347415984814,
-    0.0060029974893322539,
-    -0.0048752930426177472,
-    0.0039328957977075776,
-    -0.003147200864387099,
-    0.002495022499562656,
-    -0.0019570123387983719,
-    0.001516646594005743,
-    -0.0011595729172532397,
-    0.00087318741717636495,
-    -0.00064635915576418594,
-    0.00046924803950187526,
-    -0.00033318013369718595,
-    0.0002305563328633238,
-    -0.00015477841084340745,
-    0.00010018213379293728,
-    -6.1971161183920913e-05,
-    3.6148375116611418e-05,
-    -1.9443370324263781e-05,
-    9.2363022181116061e-06,
-    -3.4792617429561784e-06
+    0.31794243636178654
 }};
-inline constexpr std::array<double,32> innerOdd{{
+inline constexpr std::array<double,16> innerOdd{{
     -1.1818709135885497e-05,
     5.3668444306920874e-05,
     -0.00015859239661878666,
@@ -94,70 +62,41 @@ inline constexpr std::array<double,32> innerOdd{{
     -0.036144839248770926,
     0.056662877170615078,
     -0.10176259773478598,
-    0.31683951227863466,
-    0.31683951227863466,
-    -0.10176259773478598,
-    0.056662877170615078,
-    -0.036144839248770926,
-    0.024127228366984371,
-    -0.016250031480504603,
-    0.010827843848643118,
-    -0.0070440287012627509,
-    0.004425672177547137,
-    -0.0026570460993717874,
-    0.0015059442941717874,
-    -0.00079316572303266887,
-    0.00037937351258034131,
-    -0.00015859239661878666,
-    5.3668444306920874e-05,
-    -1.1818709135885497e-05
+    0.31683951227863466
 }};
 
-// Mirrored bounded history; newest sample is data[write_], prior samples follow.
-template<std::size_t N> class History {
+template<int OddTaps> class Up2 {
 public:
-    void reset() noexcept { data_.fill(0.0); write_=0; }
-    void push(double value) noexcept {
-        write_ = write_==0 ? N-1 : write_-1;
-        data_[write_]=value; data_[write_+N]=value;
+    explicit Up2(const std::array<double,static_cast<std::size_t>(OddTaps)>& outerToInner) noexcept {
+        stage_.LoadOuterToInnerTaps(outerToInner);
     }
-    double at(std::size_t lag) const noexcept {return data_[write_+lag];}
-private:
-    std::array<double,2*N> data_{};
-    std::size_t write_=0;
-};
-
-template<std::size_t M> class Up2 {
-public:
-    explicit Up2(const std::array<double,M>& odd) noexcept : odd_(odd) {}
-    void reset() noexcept {history_.reset();}
+    void reset() noexcept { stage_.Reset(); }
     std::array<double,2> process(double input) noexcept {
-        history_.push(input);
-        double interpolated=0;
-        for(std::size_t i=0;i<M;++i)interpolated+=2.0*odd_[i]*history_.at(i);
-        return {{history_.at(M/2),interpolated}};
+        double first=0.0, second=0.0;
+        stage_.Upsample(input,first,second);
+        return {{first,second}};
     }
 private:
-    const std::array<double,M>& odd_;
-    History<M> history_;
+    protocodus::dsp::oversampling::KaiserHalfbandUpsampler2xN<OddTaps,double,1> stage_{};
 };
 
-template<std::size_t M> class Down2 {
+template<int OddTaps> class Down2 {
 public:
-    explicit Down2(const std::array<double,M>& odd) noexcept : odd_(odd) {}
-    void reset() noexcept {history_.reset();}
-    // Return the even-time output, then retain the following odd-time sample.
-    // This fixes decimation phase0 at both stages, preserving80-frame latency.
+    explicit Down2(const std::array<double,static_cast<std::size_t>(OddTaps)>& outerToInner) noexcept {
+        stage_.LoadOuterToInnerTaps(outerToInner);
+    }
+    void reset() noexcept { stage_.Reset(); prevEven_=0.0; prevOdd_=0.0; }
+    // Retain one (even, odd) pair before decimating so both stages keep phase-0
+    // alignment and the exact 80-frame roundtrip FIR delay.
     double process(double even,double odd) noexcept {
-        history_.push(even);
-        double output=.5*history_.at(M);
-        for(std::size_t i=0;i<M;++i)output+=odd_[i]*history_.at(2*i+1);
-        history_.push(odd);
+        const double output=stage_.Decimate(prevEven_,prevOdd_);
+        prevEven_=even; prevOdd_=odd;
         return output;
     }
 private:
-    const std::array<double,M>& odd_;
-    History<2*M+1> history_;
+    protocodus::dsp::oversampling::KaiserHalfband2xN<OddTaps,double,1> stage_{};
+    double prevEven_=0.0;
+    double prevOdd_=0.0;
 };
 
 } // namespace analog_oversampling_detail
@@ -171,7 +110,7 @@ public:
           downInner_(analog_oversampling_detail::innerOdd),
           downOuter_(analog_oversampling_detail::outerOdd) {}
     void prepare(double hostRate) noexcept {
-        const double rate=protocodus::dsp::math::IsFinite(hostRate)?std::clamp(hostRate,8000.0,192000.0):48000.0;
+        const double rate=protocodus::dsp::math::IsFinite(hostRate)?protocodus::dsp::math::Clamp(hostRate,8000.0,192000.0):48000.0;
         analog_.prepare(rate*4.0);reset();
     }
     void reset() noexcept {upOuter_.reset();upInner_.reset();downInner_.reset();downOuter_.reset();analog_.reset();}
@@ -189,10 +128,10 @@ public:
         for(std::size_t i=0;i<count;++i)output[i]=process(input[i]);
     }
 private:
-    analog_oversampling_detail::Up2<64> upOuter_;
-    analog_oversampling_detail::Up2<32> upInner_;
-    analog_oversampling_detail::Down2<32> downInner_;
-    analog_oversampling_detail::Down2<64> downOuter_;
+    analog_oversampling_detail::Up2<32> upOuter_;
+    analog_oversampling_detail::Up2<16> upInner_;
+    analog_oversampling_detail::Down2<16> downInner_;
+    analog_oversampling_detail::Down2<32> downOuter_;
     press78::AnalogOutput analog_;
 };
 } // namespace press78

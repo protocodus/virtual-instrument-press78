@@ -114,9 +114,9 @@ namespace press78 {
 class FiveVoltSupply {
 public:
     void prepare(double sampleRate) noexcept {
-        heldDecay_ = protocodus::dsp::math::Exp(-1.0 / (sampleRate * 75.0 * 100e-6));
-        freeDecay_ = protocodus::dsp::math::Exp(-1.0 / (sampleRate * 150.0 * 100e-6));
-        biasDecay_ = protocodus::dsp::math::Exp(-1.0 / (sampleRate * 1.1e3 * 100e-6));
+        heldSmoothing_ = 1.0 - protocodus::dsp::math::Exp(-1.0 / (sampleRate * 75.0 * 100e-6));
+        freeSmoothing_ = 1.0 - protocodus::dsp::math::Exp(-1.0 / (sampleRate * 150.0 * 100e-6));
+        biasSmoothing_ = 1.0 - protocodus::dsp::math::Exp(-1.0 / (sampleRate * 1.1e3 * 100e-6));
     }
     void settle(double rail) noexcept {
         node_ = restNode(rail);
@@ -126,10 +126,10 @@ public:
     void process(double rail) noexcept {
         const bool held = node_ > kKnee;
         const double node = held ? 0.5 * (rail + kZener) : rail - kBaseDrop;
-        node_ = fast_math::abs(node_ - node) < 1e-12 ? node : node + (node_ - node) * (held ? heldDecay_ : freeDecay_);
+        node_ = protocodus::dsp::control::SettlingGlide(node_, node, held ? heldSmoothing_ : freeSmoothing_);
         drop_ = std::max(0.0, kKnee - node_);
         const double targetBias = 0.5 * drop_;
-        bias_ = fast_math::abs(bias_ - targetBias) < 1e-12 ? targetBias : targetBias + (bias_ - targetBias) * biasDecay_;
+        bias_ = protocodus::dsp::control::SettlingGlide(bias_, targetBias, biasSmoothing_);
     }
     bool atRest(double rail) const noexcept { return node_ == restNode(rail) && bias_ == 0.5 * drop_; }
     double drop() const noexcept { return drop_; }
@@ -142,7 +142,7 @@ private:
     // The zener's knee, the base current's drop across 150 Ohm, and the
     // 100 uF node's voltage where the zener lets go.
     static constexpr double kZener = 5.8, kBaseDrop = 150.0 * 0.15 / 111.0, kKnee = kZener + kBaseDrop;
-    double heldDecay_ = 0.0, freeDecay_ = 0.0, biasDecay_ = 0.0, node_ = 0.0, drop_ = 0.0, bias_ = 0.0;
+    double heldSmoothing_ = 0.0, freeSmoothing_ = 0.0, biasSmoothing_ = 0.0, node_ = 0.0, drop_ = 0.0, bias_ = 0.0;
 };
 
 class AmplifierCircuit {

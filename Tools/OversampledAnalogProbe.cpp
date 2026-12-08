@@ -33,8 +33,8 @@ public:
     return d.process(even,odd);
   }
 private:
- press78::analog_oversampling_detail::Up2<64>a;press78::analog_oversampling_detail::Up2<32>b;
- press78::analog_oversampling_detail::Down2<32>c;press78::analog_oversampling_detail::Down2<64>d;
+ press78::analog_oversampling_detail::Up2<32>a;press78::analog_oversampling_detail::Up2<16>b;
+ press78::analog_oversampling_detail::Down2<16>c;press78::analog_oversampling_detail::Down2<32>d;
 };
 
 template<class Filter>void impulse(double rate,int frames,const std::filesystem::path&path){

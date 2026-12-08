@@ -1,9 +1,8 @@
 #pragma once
 #include "RecordedChorusProfile.h"
+#include "ProtocodusDSP/Filters/DelayLine.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/FastMath.h"
-#include <algorithm>
-#include <array>
 #include <cstddef>
 
 namespace press78 {
@@ -19,7 +18,7 @@ public:
         reset(startSeconds);
     }
     void reset(double startSeconds = 0.0) noexcept {
-        delay_.fill(0.0); write_ = 0; samples_ = 0;
+        delay_.Clear(); samples_ = 0;
         // A bounded capture coordinate; ordinary playback starts at0. Changing
         // rate after reset retains phase, matching a continuously running LFO.
         startSeconds = finiteClamp(startSeconds, -1e6, 1e6, 0.0);
@@ -40,7 +39,7 @@ public:
         // Deep settings are a documented creative extension: increase the mean
         // enough to retain the profile's conservative positive-delay bound.
         // At/below reference depth the measured mean remains unchanged.
-        const double mean = P::meanMs + std::max(0.0, scale - 1.0) * P::excursionBoundMs;
+        const double mean = P::meanMs + protocodus::dsp::math::Max(0.0, scale - 1.0) * P::excursionBoundMs;
         return mean + scale * (P::sin1Ms*s + P::cos1Ms*c
                               + P::sin2Ms*(2.0*s*c) + P::cos2Ms*(c*c-s*s));
     }
@@ -49,17 +48,11 @@ public:
     }
     void process(double input, double& left, double& right) noexcept {
         if (!protocodus::dsp::math::IsFinite(input)) input = 0.0;
-        delay_[write_] = input;
+        delay_.Write(input);
         const double samples = delayMilliseconds(phase_, depth_) * 0.001 * sampleRate_;
-        const auto whole = static_cast<std::size_t>(samples);
-        const double fraction = samples - static_cast<double>(whole);
-        const auto a = (write_ + kDelaySize - whole) % kDelaySize;
-        const auto b = (a + kDelaySize - 1) % kDelaySize;
-        const double wet = samples > static_cast<double>(samples_) ? 0.0
-            : delay_[a] + fraction * (delay_[b] - delay_[a]);
+        const double wet = samples > static_cast<double>(samples_) ? 0.0 : delay_.ReadLinear(samples);
         const double s = side(input, wet);
         left = input + s; right = input - s;
-        write_ = (write_ + 1) % kDelaySize;
         ++samples_;
         phase_ = wrapPhase(phase_ + kTau * rate_ / sampleRate_);
     }
@@ -75,10 +68,9 @@ private:
         return r;
     }
     static double finiteClamp(double x, double lo, double hi, double fallback) noexcept {
-        return protocodus::dsp::math::IsFinite(x) ? std::clamp(x, lo, hi) : fallback;
+        return protocodus::dsp::math::IsFinite(x) ? protocodus::dsp::math::Clamp(x, lo, hi) : fallback;
     }
-    std::array<double, kDelaySize> delay_{};
-    std::size_t write_ = 0;
+    protocodus::dsp::filters::DelayLine<double, kDelaySize> delay_{};
     std::size_t samples_ = 0;
     double sampleRate_ = 48000.0, phase_ = 0.0;
     double rate_ = RecordedChorusProfile::rateHz, depth_ = RecordedChorusProfile::depthMs;

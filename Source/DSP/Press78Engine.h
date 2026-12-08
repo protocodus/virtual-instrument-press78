@@ -8,6 +8,7 @@
 #include "AmplifierCircuit.h"
 #include "ChorusCircuit.h"
 #include "FirmwareAllocation.h"
+#include "ProtocodusDSP/Control/Smoother.h"
 #include "ProtocodusDSP/Filters/OnePole.h"
 
 // Independently written port of the documented PSS-780 behavioral experiment.
@@ -272,7 +273,8 @@ private:
     int portamentoServiceTicks_ = 0, fadeTicks_ = 48, effectiveChipRate_ = 0;
     double globalLfoPhase_ = 0.0, chorusPhase_ = 0.0;
     double gain_ = 0.25, pitchMultiplier_ = 1.0, targetPitch_ = 1.0;
-    double tone1_ = 0.0, tone2_ = 0.0, toneCoefficient_ = 0.0;
+    protocodus::dsp::control::OnePoleSmoother tone1_{}, tone2_{};
+    double toneCoefficient_ = 0.0;
     double currentToneCoefficient_ = 0.0, drive_ = 0.0, chorusMix_ = 0.0;
     double circuitMix_ = 1.0, chorusCircuitMix_ = 0.0;
     double circuitHeadroom_ = 1.0;    // 5 ms control smoothing; startup snaps.
