@@ -475,7 +475,7 @@ void Press78Engine::prepare(double sampleRate) noexcept {
 void Press78Engine::reset() noexcept {
     for (auto& v : voices_) v = Voice{};
     for (auto& t : tails_) t = Tail{};
-    history_.fill(0.0); delay_.fill(0.0);
+    history_.fill(0.0); delay_.Clear();
     analog_.reset();
     chorusCircuit_.reset();
     amplifier_.reset();
@@ -507,7 +507,7 @@ void Press78Engine::reset() noexcept {
     tone2_.Snap(0.0);
     dcBlockerL_.Reset();
     dcBlockerR_.Reset();
-    delayWrite_ = 0; serial_ = 0;
+    serial_ = 0;
     silentTicks_ = static_cast<std::uint16_t>(kHistory);
     silentDelay_ = static_cast<std::uint16_t>(kDelaySize);
     pedal_ = false; hasProcessed_ = false;
@@ -707,7 +707,7 @@ void Press78Engine::allNotesOff() noexcept {
 void Press78Engine::allSoundOff() noexcept {
     for (auto& v : voices_) v.active = false;
     for (auto& t : tails_) t.remaining = 0;
-    history_.fill(0.0); delay_.fill(0.0);
+    history_.fill(0.0); delay_.Clear();
     analog_.reset();
     chorusCircuit_.reset();
     amplifier_.reset();
@@ -963,15 +963,6 @@ double Press78Engine::resampled(double position) const noexcept {
     return value;
 }
 
-double Press78Engine::readDelay(double samples) const noexcept {
-    samples = std::clamp(samples, 1.0, static_cast<double>(kDelaySize - 2));
-    const auto whole = static_cast<std::size_t>(samples);
-    const double fraction = samples - static_cast<double>(whole);
-    const auto a = (delayWrite_ + kDelaySize - whole) & (kDelaySize - 1);
-    const auto b = (a + kDelaySize - 1) & (kDelaySize - 1);
-    return delay_[a] + fraction * (delay_[b] - delay_[a]);
-}
-
 void Press78Engine::output(double mono, double& left, double& right) noexcept {
     // Always advance the selected headroom and related-hardware small-signal
     // circuit, including during bypass, to avoid stale filter memory.
@@ -1020,7 +1011,7 @@ void Press78Engine::output(double mono, double& left, double& right) noexcept {
         const double amount = 1.0 + 15.0 * drive_;
         mono += drive_ * (protocodus::dsp::math::Tanh(mono * amount) / amount - mono);
     }
-    delay_[delayWrite_] = mono;
+    delay_.Write(mono);
     double side = 0.0, sideRight = 0.0;
     double recordedMs = 0.0, filtered = 0.0, filteredRight = 0.0;
     const bool delaySilent = mono == 0.0 && silentDelay_ >= kDelaySize;
@@ -1034,8 +1025,8 @@ void Press78Engine::output(double mono, double& left, double& right) noexcept {
         if (chorusMix_ != 0.0 && width_ != 0.0) {
             const double depth = chorusDepth_ * 0.001 * sampleRate_;
             const double base = 0.012 * sampleRate_;
-            const double a = readDelay(base + depth * sinPhase);
-            const double b = readDelay(base + depth * cosPhase);
+            const double a = delay_.ReadLinear(base + depth * sinPhase);
+            const double b = delay_.ReadLinear(base + depth * cosPhase);
             side = 0.5 * (a - b) * chorusMix_ * width_;
             sideRight = side;
         }
@@ -1043,12 +1034,12 @@ void Press78Engine::output(double mono, double& left, double& right) noexcept {
         // never replays stale filter memory.
         recordedMs = RecordedChorus::delayMillisecondsFromTrig(sinPhase, cosPhase, chorusDepth_);
         filtered = chorusCircuit_.process(
-            readDelay((recordedMs * 0.001 - chorusCircuit_.delaySeconds()) * sampleRate_), filteredRight);
+            delay_.ReadLinear((recordedMs * 0.001 - chorusCircuit_.delaySeconds()) * sampleRate_), filteredRight);
     }
     // Mode0 retains the original arithmetic path exactly. The recorded mode
     // is an effective transfer, not the physical BBD or the acausal v4 FIR.
     if (recordedChorusMix_ > 0.0 && chorusMix_ != 0.0 && width_ != 0.0) {
-        const double plain = delaySilent ? 0.0 : readDelay(recordedMs * 0.001 * sampleRate_);
+        const double plain = delaySilent ? 0.0 : delay_.ReadLinear(recordedMs * 0.001 * sampleRate_);
         const double wet = plain + chorusCircuitMix_ * (filtered - plain);
         const double wetRight = plain + chorusCircuitMix_ * (filteredRight - plain);
         const double recorded = RecordedChorus::side(mono, wet) * chorusMix_ * width_;
@@ -1057,7 +1048,6 @@ void Press78Engine::output(double mono, double& left, double& right) noexcept {
         side += recordedChorusMix_ * (recorded - side);
     }
     left = mono + side; right = mono - sideRight;
-    delayWrite_ = (delayWrite_ + 1) & (kDelaySize - 1);
     chorusPhase_ = wrapTau(chorusPhase_ + tau * chorusRate_ / sampleRate_);
     if (controls_.dcBlock) {
         if (left == 0.0 && dcBlockerL_.x1 == 0.0) dcBlockerL_.Flush(fast_math::kSettledState);

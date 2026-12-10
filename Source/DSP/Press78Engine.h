@@ -9,6 +9,7 @@
 #include "ChorusCircuit.h"
 #include "FirmwareAllocation.h"
 #include "ProtocodusDSP/Control/Smoother.h"
+#include "ProtocodusDSP/Filters/DelayLine.h"
 #include "ProtocodusDSP/Filters/OnePole.h"
 
 // Independently written port of the documented PSS-780 behavioral experiment.
@@ -262,7 +263,7 @@ private:
     const double* sincRow(int phase) const noexcept {
         return phase == kSincPhases ? sinc_.data() : sinc_.data() + 1 + phase * kSincTaps;
     }
-    std::array<double, kDelaySize> delay_{};
+    protocodus::dsp::filters::DelayLine<double, kDelaySize> delay_{};
     Patch patch_{};
     Controls controls_{};
     Controls voiceControls_{};
@@ -290,7 +291,6 @@ private:
     std::uint64_t serial_ = 0;
     double velModExponent_ = std::numeric_limits<double>::quiet_NaN();
     double velCarExponent_ = std::numeric_limits<double>::quiet_NaN();
-    std::size_t delayWrite_ = 0;
     std::uint16_t silentTicks_ = static_cast<std::uint16_t>(kHistory);
     std::uint16_t silentDelay_ = static_cast<std::uint16_t>(kDelaySize);
     bool pedal_ = false, hasProcessed_ = false;
@@ -327,7 +327,6 @@ private:
     double synthesizeTick() noexcept;
     double resampled(double position) const noexcept;
     double historyAt(std::int64_t tick) const noexcept;
-    double readDelay(double samples) const noexcept;
     void output(double mono, double& left, double& right) noexcept;
 };
 } // namespace press78
