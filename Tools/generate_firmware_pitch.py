@@ -74,8 +74,13 @@ inline double frequency(int note, int steps = 0) noexcept {
     // this floor, reference clock, and internal phase/cadence are not silicon
     // measurements. Very low extended notes may quantize to zero.
     const int shift = p.block - 3;
-    const double scaled = shift < -1022 ? 0.0
-        : static_cast<double>(p.word) * protocodus::dsp::math::PowerOfTwo(shift < 1023 ? shift : 1023);
+    // 2^shift is taken outside the conditional, its exponent clamped to
+    // PowerOfTwo's whole range [-1022, 1023]: written inline in the false
+    // branch, the Rack SDK's clang 15 static analyzer (i386 pass) asserts in
+    // getAPSIntType and aborts the build. Same value for every shift.
+    const int exponent = shift < -1022 ? -1022 : (shift < 1023 ? shift : 1023);
+    const double power = protocodus::dsp::math::PowerOfTwo(exponent);
+    const double scaled = shift < -1022 ? 0.0 : static_cast<double>(p.word) * power;
     const double grid = protocodus::dsp::math::Floor(scaled);
     return grid * (5500000.0 / (6.0 * 16777216.0));
 }
