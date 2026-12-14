@@ -101,9 +101,9 @@ double originalStep(const Operator& op, int note, int steps, double rate) noexce
     return tau * base * ratio * protocodus::dsp::math::Exp2(cents / 1200.0) / rate;
 }
 double wave(double phase, int shape) noexcept {
-    const double s = fast_math::sin(phase);
+    const double s = protocodus::dsp::math::Sin(phase);
     if (shape >= 2 && s < 0.0) return 0.0;
-    return shape == 1 || shape == 3 ? s * fast_math::abs(s) : s;
+    return shape == 1 || shape == 3 ? s * protocodus::dsp::math::Abs(s) : s;
 }
 Operator sanitize(Operator op) noexcept {
     op.mul = std::clamp(op.mul, 0, 15);
@@ -122,8 +122,8 @@ Operator sanitize(Operator op) noexcept {
     return op;
 }
 double softBound(double x) noexcept {
-    const double a = fast_math::abs(x);
-    return a <= 0.9 ? x : fast_math::copysign(0.9 + 0.1 * protocodus::dsp::math::Tanh((a - 0.9) / 0.1), x);
+    const double a = protocodus::dsp::math::Abs(x);
+    return a <= 0.9 ? x : protocodus::dsp::math::Copysign(0.9 + 0.1 * protocodus::dsp::math::Tanh((a - 0.9) / 0.1), x);
 }
 double wrapTau(double x) noexcept {
     if (x >= 0.0 && x < tau) return x;
@@ -294,7 +294,7 @@ inline double Press78Engine::Envelope::next(bool released, bool reverbKnee, bool
         if (attenuation == sharedAtten) {
             cachedGain = sharedGain;
         } else {
-            cachedGain = fast_math::dbToGain(std::max(0.0, attenuation));
+            cachedGain = protocodus::dsp::math::DecibelsToGain(-std::max(0.0, attenuation));
             sharedAtten = attenuation;
             sharedGain = cachedGain;
         }
@@ -355,7 +355,7 @@ double Press78Engine::Voice::next(const Controls& c, double pitchMultiplier, dou
     // snapshot gates both operators; TL, velocity and gain do not move the knee.
     // 18dB/RR4 are assumed choices, not an identified PSS-780 Reverb algorithm.
     const bool knee = c.envelopeReverb && (released || carrierEnvelope.stage == 3)
-        && fast_math::isfinite(carrierEnvelope.attenuation)
+        && protocodus::dsp::math::IsFinite(carrierEnvelope.attenuation)
         && carrierEnvelope.attenuation >= hardware_character::kReleaseKneeDb;
     const double ec = carrierEnvelope.next(released, knee, carrierGain != 0.0, ctx.carAtten, ctx.carGain);
     if (carrierEnvelope.finished || (carrierEnvelope.disabled && released)) {
@@ -373,7 +373,7 @@ double Press78Engine::Voice::next(const Controls& c, double pitchMultiplier, dou
             if (!ctx.hasShapedGlobalLfo) {
                 if (ctx.lazyGlobalLfo) {
                     ctx.shapedGlobalLfo = c.triangleLfo ? triangleFromPhase(ctx.globalLfoPhase)
-                                                        : fast_math::sin(ctx.globalLfoPhase);
+                                                        : protocodus::dsp::math::Sin(ctx.globalLfoPhase);
                 } else {
                     ctx.shapedGlobalLfo = c.triangleLfo
                         ? 2.0 / pi * protocodus::dsp::math::Asin(std::clamp(globalLfo, -1.0, 1.0))
@@ -383,7 +383,7 @@ double Press78Engine::Voice::next(const Controls& c, double pitchMultiplier, dou
             }
             lfoValue = ctx.shapedGlobalLfo;
         } else {
-            lfoValue = c.triangleLfo ? triangleFromPhase(lfoPhase) : fast_math::sin(lfoPhase);
+            lfoValue = c.triangleLfo ? triangleFromPhase(lfoPhase) : protocodus::dsp::math::Sin(lfoPhase);
         }
         hasLfo = true;
         return lfoValue;
@@ -393,17 +393,17 @@ double Press78Engine::Voice::next(const Controls& c, double pitchMultiplier, dou
         const double delayTicks = tickRate == kYm3420Rate
             ? patch.vibratoDelay * kYm3420VibratoDelayTicks * c.lfoDelayScale
             : patch.vibratoDelay * kLegacyVibratoDelaySeconds * c.lfoDelayScale * tickRate;
-        if (patch.vibratoDelay == 0 || static_cast<double>(ticks) >= fast_math::round(delayTicks)) {
+        if (patch.vibratoDelay == 0 || static_cast<double>(ticks) >= protocodus::dsp::math::Round(delayTicks)) {
             if (c.globalLfo) {
                 if (ctx.cachedPms != patch.pms) {
                     const double cents = pmDepth[patch.pms] * c.vibratoDepth * lfo();
-                    ctx.cachedVibratoPitch = cents == 0.0 ? 1.0 : fast_math::exp2(cents / 1200.0);
+                    ctx.cachedVibratoPitch = cents == 0.0 ? 1.0 : protocodus::dsp::math::Exp2(cents / 1200.0);
                     ctx.cachedPms = patch.pms;
                 }
                 vibratoPitch = ctx.cachedVibratoPitch;
             } else {
                 const double cents = pmDepth[patch.pms] * c.vibratoDepth * lfo();
-                if (cents != 0.0) vibratoPitch = fast_math::exp2(cents / 1200.0);
+                if (cents != 0.0) vibratoPitch = protocodus::dsp::math::Exp2(cents / 1200.0);
             }
         }
     }
@@ -417,13 +417,13 @@ double Press78Engine::Voice::next(const Controls& c, double pitchMultiplier, dou
         if (c.globalLfo) {
             if (ctx.cachedAms != patch.ams) {
                 const double am = amDepth[patch.ams] * c.tremoloDepth;
-                ctx.cachedAmGain = am == 0.0 ? 1.0 : fast_math::dbToGain(0.5 * am * (lfo() + 1.0));
+                ctx.cachedAmGain = am == 0.0 ? 1.0 : protocodus::dsp::math::DecibelsToGain(-0.5 * am * (lfo() + 1.0));
                 ctx.cachedAms = patch.ams;
             }
             amGain = ctx.cachedAmGain;
         } else {
             const double am = amDepth[patch.ams] * c.tremoloDepth;
-            if (am != 0.0) amGain = fast_math::dbToGain(0.5 * am * (lfo() + 1.0));
+            if (am != 0.0) amGain = protocodus::dsp::math::DecibelsToGain(-0.5 * am * (lfo() + 1.0));
         }
         if (patch.modulator.amEnable) amM = amGain;
         if (patch.carrier.amEnable) amC = amGain;
@@ -932,8 +932,8 @@ double Press78Engine::historyAt(std::int64_t tick) const noexcept {
 double Press78Engine::resampled(double position) const noexcept {
     if (silentTicks_ >= kHistory) return 0.0;
     const double center = position - resamplerDelay_;
-    const auto base = static_cast<std::int64_t>(fast_math::floor(center));
-    const double fraction = center - fast_math::floor(center);
+    const auto base = static_cast<std::int64_t>(protocodus::dsp::math::Floor(center));
+    const double fraction = center - protocodus::dsp::math::Floor(center);
     if (sampleRate_ >= chipRate_ && fraction < 1e-12) return historyAt(base);
     const double phase = fraction * kSincPhases;
     const int p = std::min(kSincPhases - 1, static_cast<int>(phase));
@@ -1079,8 +1079,8 @@ void Press78Engine::output(double mono, double& left, double& right) noexcept {
     }
     // Parameter clamps already bound the model. This last guard protects the
     // host if an unforeseen numerical fault occurs; it is not per-patch gain.
-    if (!fast_math::isfinite(left)) left = 0.0;
-    if (!fast_math::isfinite(right)) right = 0.0;
+    if (!protocodus::dsp::math::IsFinite(left)) left = 0.0;
+    if (!protocodus::dsp::math::IsFinite(right)) right = 0.0;
 }
 
 void Press78Engine::process(float* left, float* right, std::size_t frames) noexcept {
@@ -1097,7 +1097,7 @@ void Press78Engine::process(float* left, float* right, std::size_t frames) noexc
         if (left) left[i] = static_cast<float>(l);
         if (right) right[i] = static_cast<float>(r);
         const double ppm = controls_.clockDriftPpm == 0.0 ? controls_.clockOffsetPpm
-            : controls_.clockOffsetPpm + controls_.clockDriftPpm * fast_math::sin(tau * controls_.clockDriftRateHz * hostTime_);
+            : controls_.clockOffsetPpm + controls_.clockDriftPpm * protocodus::dsp::math::Sin(tau * controls_.clockDriftRateHz * hostTime_);
         position_ += chipRate_ / sampleRate_ * (1.0 + ppm * 1e-6);
         hostTime_ += 1.0 / sampleRate_;
     }

@@ -1,28 +1,7 @@
 #pragma once
 #include "ProtocodusDSP/Math/Builtins.h"
-#include "ProtocodusDSP/Math/FastMath.h"
 
-// Inline kernels for the engine's per-tick transcendentals. They replace a
-// libm call (out of line, and in the Rack's -fno-builtin build the SDK's own
-// software routine) by a few dozen inline operations. Each differs from libm
-// by at most a few units in the last place; the maximum error over its domain
-// is written beside it (swept against glibc on 2^24 points, 2026-10-29).
-// A one-ulp error in every oscillator stays below -180 dB on every shipped
-// Rack patch (Docs/benchmarks/cpu-2026-10-29.md).
 namespace press78::fast_math {
-
-// Exact: the same IEEE operation as std::, spelled as the compiler builtin.
-// Under the Rack's -fno-builtin the SDK's libc++ turns std::abs, isfinite,
-// floor and copysign into out-of-line library calls; on the per-sample path
-// that call is most of their cost. MSVC has no __builtin_ forms.
-inline double abs(double x) noexcept { return protocodus::dsp::math::Abs(x); }
-inline bool isfinite(double x) noexcept { return protocodus::dsp::math::IsFinite(x); }
-inline double floor(double x) noexcept { return protocodus::dsp::math::Floor(x); }
-inline double copysign(double x, double y) noexcept { return protocodus::dsp::math::Copysign(x, y); }
-
-// Delegates to protocodus::dsp::math::Round (half away from zero, bit for bit
-// matching std::round on finite doubles, without a libm call under -fno-builtin).
-inline double round(double x) noexcept { return protocodus::dsp::math::Round(x); }
 
 // A filter section whose input is exactly zero and whose states are all
 // below this has settled: its states are cleared together, so it outputs
@@ -37,14 +16,6 @@ inline double round(double x) noexcept { return protocodus::dsp::math::Round(x);
 // amplifier, the Rack's +48 dB trim): far below the smallest float, so the
 // float output keeps its value, at most -0 becoming +0.
 inline constexpr double kSettledState = 1e-60;
-inline bool settled(double state) noexcept { return abs(state) < kSettledState; }
-
-inline double sin(double x) noexcept { return protocodus::dsp::math::Sin(x); }
-inline double cos(double x) noexcept { return protocodus::dsp::math::Cos(x); }
-
-// 10^(-db/20): Press78 passes attenuation in dB, whereas DecibelsToGain expects gain in dB.
-inline double dbToGain(double db) noexcept { return protocodus::dsp::math::DecibelsToGain(-db); }
-
-inline double exp2(double y) noexcept { return protocodus::dsp::math::Exp2(y); }
+inline bool settled(double state) noexcept { return protocodus::dsp::math::Abs(state) < kSettledState; }
 
 } // namespace press78::fast_math
