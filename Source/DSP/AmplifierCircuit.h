@@ -2,8 +2,10 @@
 #include "FastMath.h"
 #include "ProtocodusDSP/Control/Smoother.h"
 #include "ProtocodusDSP/Filters/AnalogFilter.h"
+#include "ProtocodusDSP/Filters/OnePole.h"
 #include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/FastMath.h"
+#include "ProtocodusDSP/Math/Simd.h"
 #include "ProtocodusDSP/Waveshapers/SoftClip.h"
 
 #include <algorithm>
@@ -169,7 +171,9 @@ public:
         const double q = -0.5 * (qb + protocodus::dsp::math::Copysign(protocodus::dsp::math::Sqrt(std::max(0.0, qb * qb - 4.0 * qa * qa)), qb));
         const double a = q == 0.0 ? 0.0 : qa / q;
         const double rise = 1.0 + a, fall = protocodus::dsp::math::Sqrt(gn) * (1.0 - a);
-        for (auto& t : treble_) t = {0.5 * (rise + fall), 0.5 * (rise - fall), a};
+        treble_.SetCoefficients(protocodus::dsp::math::Double2::Splat(0.5 * (rise + fall)),
+                                protocodus::dsp::math::Double2::Splat(0.5 * (rise - fall)),
+                                protocodus::dsp::math::Double2::Splat(a));
         // H = sC Z / (1 + sC Z) with Z = Re + sL / (1 + sL/Res + s^2 L Cm).
         constexpr double re = 3.4, fs = 110.0, qms = 5.61, qes = 2.8;
         constexpr double ws = 2.0 * pi * fs, res = re * qms / qes, lces = re / (ws * qes), cmes = qes / (ws * re);
@@ -185,7 +189,7 @@ public:
         voltsPerUnit_ = protocodus::dsp::math::DecibelsToGain(44.5) / 11.0;
         fadeStep_ = 1.0 / (0.005 * sampleRate);
         idleSmoothing_ = 1.0 - protocodus::dsp::math::Exp(-1.0 / (0.005 * sampleRate));
-        adaptorDecay_ = protocodus::dsp::math::Exp(-1.0 / (sampleRate * 6.4 * 470e-6));
+        adaptorSmoothing_ = 1.0 - protocodus::dsp::math::Exp(-1.0 / (sampleRate * 6.4 * 470e-6));
         fiveVolt_.prepare(sampleRate);
         rate_ = sampleRate;
         setCells(depletion_);
@@ -236,16 +240,11 @@ public:
             return;
         }
         if (monoState_ && left != right) monoState_ = false;
-        const double l = treble_[0].process(slider_[0].process(left));
-        double r = l;
-        if (monoState_) {
-            slider_[1].x1 = slider_[0].x1; slider_[1].y1 = slider_[0].y1;
-            treble_[1].x1 = treble_[0].x1; treble_[1].y1 = treble_[0].y1;
-        } else {
-            r = treble_[1].process(slider_[1].process(right));
-        }
+        const auto lr = treble_.Process(slider_.Process(protocodus::dsp::math::Double2::Of(left, right)));
+        const double l = lr[0];
+        const double r = monoState_ ? l : lr[1];
         double auxL = l, auxR = r, phonesL = l, phonesR = r;
-        clipMix_ = target_ > clipMix_ ? std::min(target_, clipMix_ + fadeStep_) : std::max(target_, clipMix_ - fadeStep_);
+        clipMix_ = protocodus::dsp::control::Slew(clipMix_, target_, fadeStep_);
         if (clipMix_ > 0.0) {
             idle_ = protocodus::dsp::control::SettlingGlide(idle_, idleTarget_, idleSmoothing_);
             const double volts = voltsPerUnit_ * wiper, dip = idle_ - rail_;
@@ -261,8 +260,7 @@ public:
             const double amps = kIdleAmps + volts * (auxMix * (std::max(auxL, 0.0) + std::max(auxR, 0.0)) / 4.0
                 + phonesMix * (std::max(phonesL, 0.0) + std::max(phonesR, 0.0)) / 132.0);
             const double settled = amps == kIdleAmps ? idleTarget_ : supplyVolts(amps);
-            rail_ = protocodus::dsp::math::Abs(rail_ - settled) < 1e-12 ? settled
-                : settled + (rail_ - settled) * (source_ == 2 ? adaptorDecay_ : batteryDecay_);
+            rail_ = protocodus::dsp::control::SettlingGlide(rail_, settled, source_ == 2 ? adaptorSmoothing_ : batterySmoothing_);
             fiveVolt_.process(rail_);
             if (clipMix_ < 1.0) {
                 auxL = l + clipMix_ * (auxL - l); auxR = r + clipMix_ * (auxR - r);
@@ -297,7 +295,7 @@ private:
         const double t = (loaded(kCells[i]) - target) / (loaded(kCells[i]) - loaded(kCells[i + 1]));
         cellVolts_ = kCells[i].volts + t * (kCells[i + 1].volts - kCells[i].volts);
         cellOhms_ = kCells[i].ohms + t * (kCells[i + 1].ohms - kCells[i].ohms);
-        batteryDecay_ = protocodus::dsp::math::Exp(-1.0 / (rate_ * cellOhms_ * 470e-6));
+        batterySmoothing_ = 1.0 - protocodus::dsp::math::Exp(-1.0 / (rate_ * cellOhms_ * 470e-6));
     }
     // The rail, the +5 V node and the mixer bias at rest on the idle rail.
     void settle() noexcept {
@@ -323,32 +321,27 @@ private:
         const double below = 2.0 * r * pot * load / (protocodus::dsp::math::Sqrt(b * b + 4.0 * r * r * pot * load) - b);
         const double top = pot - below + below * load / (below + load);
         const double ratio = top / pot, k = twiceRate_ * top * coupling;
-        for (auto& t : slider_) { t.b0 = (ratio + k) / (1.0 + k); t.b1 = (ratio - k) / (1.0 + k); t.a = (1.0 - k) / (1.0 + k); }
+        slider_.b0 = protocodus::dsp::math::Double2::Splat((ratio + k) / (1.0 + k));
+        slider_.b1 = protocodus::dsp::math::Double2::Splat((ratio - k) / (1.0 + k));
+        slider_.a1 = protocodus::dsp::math::Double2::Splat((1.0 - k) / (1.0 + k));
     }
     void clearFilters() noexcept {
-        for (auto& t : slider_) t.x1 = t.y1 = 0.0;
-        for (auto& t : treble_) t.x1 = t.y1 = 0.0;
+        slider_.Reset();
+        treble_.Reset();
         for (auto& f : speaker_) f.Reset();
         phonesMid_.Reset(); phonesSide_.Reset();
         silent_ = true; monoState_ = true;
     }
     bool filtersSettled() const noexcept {
-        for (const auto& t : slider_) if (!fast_math::settled(t.x1) || !fast_math::settled(t.y1)) return false;
-        for (const auto& t : treble_) if (!fast_math::settled(t.x1) || !fast_math::settled(t.y1)) return false;
+        if (!fast_math::settled(slider_.x1[0]) || !fast_math::settled(slider_.x1[1])
+            || !fast_math::settled(slider_.y1[0]) || !fast_math::settled(slider_.y1[1])) return false;
+        if (!fast_math::settled(treble_.z1[0]) || !fast_math::settled(treble_.z1[1])) return false;
         return speaker_[0].Settled() && speaker_[1].Settled() && phonesMid_.Settled() && phonesSide_.Settled();
     }
-    struct FirstOrder {
-        double b0 = 1.0, b1 = 0.0, a = 0.0, x1 = 0.0, y1 = 0.0;
-        double process(double x) noexcept {
-            if (x == 0.0 && x1 == 0.0 && fast_math::settled(y1)) y1 = 0.0;
-            const double y = b0 * x + b1 * x1 - a * y1;
-            x1 = x; y1 = y;
-            return y;
-        }
-    };
-    std::array<FirstOrder, 2> slider_{}, treble_{};
+    protocodus::dsp::filters::MatchedPolePair slider_{};
+    protocodus::dsp::filters::OnePoleSectionPair treble_{};
     double twiceRate_ = 96000.0, wiper_ = 0.0;
-    double voltsPerUnit_ = 0.0, fadeStep_ = 0.0, idleSmoothing_ = 0.0, batteryDecay_ = 0.0, adaptorDecay_ = 0.0;
+    double voltsPerUnit_ = 0.0, fadeStep_ = 0.0, idleSmoothing_ = 0.0, batterySmoothing_ = 0.0, adaptorSmoothing_ = 0.0;
     double rate_ = 48000.0;
     int source_ = 1;
     bool silent_ = true, monoState_ = true;
@@ -358,4 +351,5 @@ private:
     std::array<protocodus::dsp::filters::AnalogFilter<3>, 2> speaker_{};
     protocodus::dsp::filters::AnalogFilter<1> phonesMid_{}, phonesSide_{};
 };
+static_assert(alignof(AmplifierCircuit) <= 8, "AmplifierCircuit alignment must stay <= 8 bytes for Rack heap");
 } // namespace press78

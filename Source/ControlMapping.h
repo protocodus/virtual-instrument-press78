@@ -6,10 +6,10 @@
 
 #include "DSP/Press78Instrument.h"
 #include "PluginControls.h"
+#include "ProtocodusDSP/Math/Builtins.h"
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 
 namespace press78 {
 
@@ -33,7 +33,7 @@ static_assert(controlIndex("mod_dt2") == kModulator + 14 && controlIndex("car_dt
 
 inline void readOperator(Operator& op, const double* v) noexcept {
     const auto fields = integerFields(op);
-    for (std::size_t i = 0; i < fields.size(); ++i) *fields[i] = static_cast<int>(std::lround(v[i]));
+    for (std::size_t i = 0; i < fields.size(); ++i) *fields[i] = static_cast<int>(protocodus::dsp::math::Lround(v[i]));
     op.amEnable = v[fields.size()] >= 0.5;
     op.dt2 = v[fields.size() + 1] >= 0.5;
 }
@@ -56,7 +56,7 @@ inline Patch patchFromValues(const ControlValues& v) noexcept {
     Patch p;
     detail::readOperator(p.modulator, v.data() + detail::kModulator);
     detail::readOperator(p.carrier, v.data() + detail::kCarrier);
-    const auto integer = [&v](std::string_view id) { return static_cast<int>(std::lround(v[controlIndex(id)])); };
+    const auto integer = [&v](std::string_view id) { return static_cast<int>(protocodus::dsp::math::Lround(v[controlIndex(id)])); };
     p.feedback = integer("feedback");
     p.pms = integer("pms");
     p.ams = integer("ams");
@@ -84,7 +84,7 @@ inline constexpr int kBendCentre = 8192;
 // CC65 value, or -1 to follow the Portamento control.
 inline Controls controlsFromValues(const ControlValues& v, int bend, int portamentoSwitch = -1) noexcept {
     const auto value = [&v](std::string_view id) { return v[controlIndex(id)]; };
-    const auto integer = [&value](std::string_view id) { return static_cast<int>(std::lround(value(id))); };
+    const auto integer = [&value](std::string_view id) { return static_cast<int>(protocodus::dsp::math::Lround(value(id))); };
     Controls c;
     c.masterGain = value("masterGain");
     c.masterTuneCents = value("masterTuneCents");
