@@ -189,7 +189,7 @@ public:
         voltsPerUnit_ = protocodus::dsp::math::DecibelsToGain(44.5) / 11.0;
         fadeStep_ = 1.0 / (0.005 * sampleRate);
         idleSmoothing_ = 1.0 - protocodus::dsp::math::Exp(-1.0 / (0.005 * sampleRate));
-        adaptorSmoothing_ = 1.0 - protocodus::dsp::math::Exp(-1.0 / (sampleRate * 6.4 * 470e-6));
+        adaptorSmoothing_ = -protocodus::dsp::math::Expm1(-1.0 / (sampleRate * 6.4 * 470e-6));
         fiveVolt_.prepare(sampleRate);
         rate_ = sampleRate;
         setCells(depletion_);
@@ -295,7 +295,7 @@ private:
         const double t = (loaded(kCells[i]) - target) / (loaded(kCells[i]) - loaded(kCells[i + 1]));
         cellVolts_ = kCells[i].volts + t * (kCells[i + 1].volts - kCells[i].volts);
         cellOhms_ = kCells[i].ohms + t * (kCells[i + 1].ohms - kCells[i].ohms);
-        batterySmoothing_ = 1.0 - protocodus::dsp::math::Exp(-1.0 / (rate_ * cellOhms_ * 470e-6));
+        batterySmoothing_ = -protocodus::dsp::math::Expm1(-1.0 / (rate_ * cellOhms_ * 470e-6));
     }
     // The rail, the +5 V node and the mixer bias at rest on the idle rail.
     void settle() noexcept {
@@ -338,6 +338,7 @@ private:
         if (!fast_math::settled(treble_.z1[0]) || !fast_math::settled(treble_.z1[1])) return false;
         return speaker_[0].Settled() && speaker_[1].Settled() && phonesMid_.Settled() && phonesSide_.Settled();
     }
+    // Generic DF-I pair driven by manually set bilinear shelf coefficients (never Set()).
     protocodus::dsp::filters::MatchedPolePair slider_{};
     protocodus::dsp::filters::OnePoleSectionPair treble_{};
     double twiceRate_ = 96000.0, wiper_ = 0.0;

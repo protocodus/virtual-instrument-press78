@@ -420,6 +420,61 @@ int main() {
             }
         }
     });
+    test("MatchedPolePair and OnePoleSectionPair match scalar DF-I and TDF-II lane-by-lane", [] {
+        struct ScalarDf1 {
+            double b0 = 1.0, b1 = 0.0, a1 = 0.0, x1 = 0.0, y1 = 0.0;
+            double process(double x) noexcept {
+                const double y = b0 * x + b1 * x1 - a1 * y1;
+                x1 = x;
+                y1 = y;
+                return y;
+            }
+        };
+        struct ScalarTdf2 {
+            double b0 = 1.0, b1 = 0.0, a1 = 0.0, z1 = 0.0;
+            double process(double x) noexcept {
+                const double y = b0 * x + z1;
+                z1 = b1 * x - a1 * y;
+                return y;
+            }
+        };
+        auto shelf = [](double ratio, double k) {
+            return std::array<double, 3>{(ratio + k) / (1.0 + k), (ratio - k) / (1.0 + k), (1.0 - k) / (1.0 + k)};
+        };
+        const auto sL = shelf(0.55, 0.528);
+        const auto sR = shelf(0.92, 0.8832);
+        protocodus::dsp::filters::MatchedPolePair df1Pair;
+        df1Pair.b0 = protocodus::dsp::math::Double2::Of(sL[0], sR[0]);
+        df1Pair.b1 = protocodus::dsp::math::Double2::Of(sL[1], sR[1]);
+        df1Pair.a1 = protocodus::dsp::math::Double2::Of(sL[2], sR[2]);
+        ScalarDf1 df1L{sL[0], sL[1], sL[2]}, df1R{sR[0], sR[1], sR[2]};
+
+        const std::array<double, 3> tL{0.84, 0.21, -0.35}, tR{0.62, -0.18, 0.44};
+        protocodus::dsp::filters::OnePoleSectionPair tdf2Pair;
+        tdf2Pair.SetCoefficients(protocodus::dsp::math::Double2::Of(tL[0], tR[0]),
+                                 protocodus::dsp::math::Double2::Of(tL[1], tR[1]),
+                                 protocodus::dsp::math::Double2::Of(tL[2], tR[2]));
+        ScalarTdf2 tdf2L{tL[0], tL[1], tL[2]}, tdf2R{tR[0], tR[1], tR[2]};
+
+        for (int i = 0; i < 256; ++i) {
+            const double inL = (i == 0 ? 1.0 : 0.0) + 0.35 * std::sin(tau * 180.0 * i / 48000.0);
+            const double inR = (i < 64 ? 0.5 : -0.25) + 0.4 * std::cos(tau * 1900.0 * i / 48000.0);
+            const auto sOut = df1Pair.Process(protocodus::dsp::math::Double2::Of(inL, inR));
+            const double refS0 = df1L.process(inL);
+            const double refS1 = df1R.process(inR);
+            REQUIRE(std::abs(sOut[0] - refS0) < 1e-13 && std::abs(sOut[1] - refS1) < 1e-13);
+
+            const auto tOut = tdf2Pair.Process(sOut);
+            const double refT0 = tdf2L.process(refS0);
+            const double refT1 = tdf2R.process(refS1);
+            REQUIRE(std::abs(tOut[0] - refT0) < 1e-13 && std::abs(tOut[1] - refT1) < 1e-13);
+        }
+        // Reset clears both lanes without stale carry-over.
+        df1Pair.Reset();
+        tdf2Pair.Reset();
+        const auto zero = tdf2Pair.Process(df1Pair.Process(protocodus::dsp::math::Double2::Splat(0.0)));
+        REQUIRE(zero[0] == 0.0 && zero[1] == 0.0);
+    });
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;
 }
