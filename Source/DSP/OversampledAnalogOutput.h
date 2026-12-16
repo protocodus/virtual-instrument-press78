@@ -118,10 +118,10 @@ public:
         const auto outer=upOuter_.process(input);
         const auto a=upInner_.process(outer[0]);
         const auto b=upInner_.process(outer[1]);
-        const double a0=analog_.process(a[0]),a1=analog_.process(a[1]);
-        const double b0=analog_.process(b[0]),b1=analog_.process(b[1]);
-        const double even=downInner_.process(a0,a1);
-        const double odd=downInner_.process(b0,b1);
+        std::array<double,4> quad{{a[0],a[1],b[0],b[1]}};
+        analog_.processBlock(quad.data(),4);
+        const double even=downInner_.process(quad[0],quad[1]);
+        const double odd=downInner_.process(quad[2],quad[3]);
         return downOuter_.process(even,odd);
     }
     void processBlock(const double* input,double* output,std::size_t count) noexcept {

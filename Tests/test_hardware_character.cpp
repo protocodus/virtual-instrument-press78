@@ -365,6 +365,49 @@ int main() {
         for (float x : right) CHECK(std::isfinite(x));
     });
 
+    test("AnalogOutput processBlock is bit-exact with single-sample process and block-invariant in engine", [] {
+        static_assert(alignof(press78::AnalogOutput) <= 8, "AnalogOutput alignment must stay <= 8 bytes");
+        for (double rate : {44100., 48000., 96000.}) {
+            press78::AnalogOutput scalar, chunked;
+            scalar.prepare(rate);
+            chunked.prepare(rate);
+            constexpr std::size_t kFrames = 4096;
+            std::vector<double> input(kFrames, 0.0);
+            for (std::size_t i = 37; i < 2048; ++i) {
+                input[i] = 0.6 * std::sin(i * 0.137) + 0.25 * std::cos(i * 0.419);
+            }
+            std::vector<double> expected(kFrames), actual = input;
+            for (std::size_t i = 0; i < kFrames; ++i) expected[i] = scalar.process(input[i]);
+            const std::array<std::size_t, 10> sizes{{1, 2, 3, 4, 5, 7, 8, 17, 64, 127}};
+            std::size_t pos = 0, idx = 0;
+            while (pos < kFrames) {
+                const std::size_t n = std::min(sizes[idx++ % sizes.size()], kFrames - pos);
+                chunked.processBlock(actual.data() + pos, n);
+                pos += n;
+            }
+            CHECK(actual == expected);
+        }
+        // Engine block-boundary bit-invariance across supplies with outputCircuit enabled.
+        for (const auto& [supply, power] : std::vector<std::pair<int, int>>{{0, 100}, {1, 100}, {1, 1}, {2, 100}}) {
+            auto c = controls(false, true);
+            c.outputJack = 1; c.powerSupply = supply; c.power = power;
+            c.masterGain = 1.5; c.chorusMix = 0.5; c.chorusMode = 1;
+            auto whole = engine(c), split = engine(c);
+            whole->noteOn(48, 127); split->noteOn(48, 127);
+            whole->noteOn(55, 120); split->noteOn(55, 120);
+            const auto expected = render(*whole, 4096);
+            std::vector<float> pieces(expected.size()), r(expected.size());
+            const std::array<std::size_t, 5> blocks{{1, 7, 64, 13, 512}};
+            std::size_t pos = 0, bi = 0;
+            while (pos < pieces.size()) {
+                const std::size_t n = std::min(blocks[bi++ % blocks.size()], pieces.size() - pos);
+                split->process(pieces.data() + pos, r.data() + pos, n);
+                pos += n;
+            }
+            CHECK(expected == pieces);
+        }
+    });
+
     std::printf("Hardware character groups passed=%d failed=%d\n", passed, failed);
     return failed ? 1 : 0;
 }

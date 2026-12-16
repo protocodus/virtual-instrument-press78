@@ -963,7 +963,7 @@ double Press78Engine::resampled(double position) const noexcept {
     return value;
 }
 
-void Press78Engine::output(double mono, double& left, double& right) noexcept {
+double Press78Engine::prepareAnalogInput(double mono) noexcept {
     // Always advance the selected headroom and related-hardware small-signal
     // circuit, including during bypass, to avoid stale filter memory.
     smoothTo(circuitHeadroom_, controls_.circuitHeadroom, gainSmoothing_);
@@ -980,7 +980,10 @@ void Press78Engine::output(double mono, double& left, double& right) noexcept {
         shaped = circuitSaturationMix_ == 1.0 ? colored
             : mono + circuitSaturationMix_ * (colored - mono);
     }
-    const double circuit = analog_.process(shaped);
+    return shaped;
+}
+
+void Press78Engine::finishOutput(double mono, double circuit, double& left, double& right) noexcept {
     smoothTo(circuitMix_, controls_.outputCircuit ? 1.0 : 0.0, gainSmoothing_);
     mono += circuitMix_ * (circuit - mono);
     smoothTo(currentToneCoefficient_, toneCoefficient_, gainSmoothing_);
@@ -1083,23 +1086,58 @@ void Press78Engine::output(double mono, double& left, double& right) noexcept {
     if (!protocodus::dsp::math::IsFinite(right)) right = 0.0;
 }
 
+void Press78Engine::output(double mono, double& left, double& right) noexcept {
+    const double circuit = analog_.process(prepareAnalogInput(mono));
+    finishOutput(mono, circuit, left, right);
+}
+
+double Press78Engine::nextResampledSample() noexcept {
+    while (static_cast<double>(nextTick_) <= position_) {
+        const double tickSample = synthesizeTick();
+        history_[static_cast<std::size_t>(nextTick_) & (kHistory - 1)] = tickSample;
+        silentTicks_ = tickSample == 0.0 ? static_cast<std::uint16_t>(std::min<std::size_t>(silentTicks_ + 1, kHistory)) : 0;
+        ++nextTick_;
+    }
+    const double mono = resampled(position_);
+    const double ppm = controls_.clockDriftPpm == 0.0 ? controls_.clockOffsetPpm
+        : controls_.clockOffsetPpm + controls_.clockDriftPpm * protocodus::dsp::math::Sin(tau * controls_.clockDriftRateHz * hostTime_);
+    position_ += chipRate_ / sampleRate_ * (1.0 + ppm * 1e-6);
+    hostTime_ += 1.0 / sampleRate_;
+    return mono;
+}
+
 void Press78Engine::process(float* left, float* right, std::size_t frames) noexcept {
     if (frames == 0) return;
-    for (std::size_t i = 0; i < frames; ++i) {
-        while (static_cast<double>(nextTick_) <= position_) {
-            const double tickSample = synthesizeTick();
-            history_[static_cast<std::size_t>(nextTick_) & (kHistory - 1)] = tickSample;
-            silentTicks_ = tickSample == 0.0 ? static_cast<std::uint16_t>(std::min<std::size_t>(silentTicks_ + 1, kHistory)) : 0;
-            ++nextTick_;
+    constexpr std::size_t kChunk = 64;
+    std::size_t done = 0;
+    while (done < frames) {
+        if ((controls_.circuitSaturation || circuitSaturationMix_ > 0.0)
+            && amplifier_.hasFiveVoltFeedback()) {
+            while (done < frames) {
+                double l, r;
+                output(nextResampledSample(), l, r);
+                if (left) left[done] = static_cast<float>(l);
+                if (right) right[done] = static_cast<float>(r);
+                ++done;
+            }
+            break;
         }
-        double l, r;
-        output(resampled(position_), l, r);
-        if (left) left[i] = static_cast<float>(l);
-        if (right) right[i] = static_cast<float>(r);
-        const double ppm = controls_.clockDriftPpm == 0.0 ? controls_.clockOffsetPpm
-            : controls_.clockOffsetPpm + controls_.clockDriftPpm * protocodus::dsp::math::Sin(tau * controls_.clockDriftRateHz * hostTime_);
-        position_ += chipRate_ / sampleRate_ * (1.0 + ppm * 1e-6);
-        hostTime_ += 1.0 / sampleRate_;
+        const std::size_t chunk = std::min(kChunk, frames - done);
+        double dryMono[kChunk];
+        double circuitBuf[kChunk];
+        for (std::size_t i = 0; i < chunk; ++i) {
+            const double mono = nextResampledSample();
+            dryMono[i] = mono;
+            circuitBuf[i] = prepareAnalogInput(mono);
+        }
+        analog_.processBlock(circuitBuf, chunk);
+        for (std::size_t i = 0; i < chunk; ++i) {
+            double l, r;
+            finishOutput(dryMono[i], circuitBuf[i], l, r);
+            if (left) left[done + i] = static_cast<float>(l);
+            if (right) right[done + i] = static_cast<float>(r);
+        }
+        done += chunk;
     }
     hasProcessed_ = true;
 }

@@ -327,6 +327,9 @@ private:
     double synthesizeTick() noexcept;
     double resampled(double position) const noexcept;
     double historyAt(std::int64_t tick) const noexcept;
+    double nextResampledSample() noexcept;
+    double prepareAnalogInput(double mono) noexcept;
+    void finishOutput(double mono, double circuit, double& left, double& right) noexcept;
     void output(double mono, double& left, double& right) noexcept;
 };
 } // namespace press78

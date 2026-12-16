@@ -217,6 +217,12 @@ public:
     // engine units; above goes negative while the bias lags a recovery.
     double mixerLossAbove() const noexcept { return clipMix_ * (fiveVolt_.drop() - fiveVolt_.bias()); }
     double mixerLossBelow() const noexcept { return clipMix_ * fiveVolt_.bias(); }
+    // True when +5 V sag can modulate mixer headroom across samples.
+    bool hasFiveVoltFeedback() const noexcept {
+        if (fiveVolt_.drop() != 0.0 || fiveVolt_.bias() != 0.0 || rail_ <= 6.21) return true;
+        if (clipMix_ == 0.0 && target_ == 0.0) return false;
+        return source_ == 1 && depletion_ > 0.0;
+    }
     // The share of v volts the output reaches, given its positive and
     // negative limits.
     static double swingShare(double v, double above, double below) noexcept {

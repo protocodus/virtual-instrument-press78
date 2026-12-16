@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <cstddef>
 #include "FastMath.h"
 #include "ProtocodusDSP/Filters/Biquad.h"
 
@@ -23,31 +24,71 @@ public:
                 const double r=(s[k]-s[k+1]+s[k+2])*ratio*ratio;
                 t[k]=p+q+r;t[k+1]=2.0*(p-r);t[k+2]=p-q+r;
             }
-            sections_[n].b0=t[0]/t[3];
-            sections_[n].b1=t[1]/t[3];
-            sections_[n].b2=t[2]/t[3];
-            sections_[n].a1=t[4]/t[3];
-            sections_[n].a2=t[5]/t[3];
+            protocodus::dsp::filters::Biquad section{};
+            section.b0=t[0]/t[3];
+            section.b1=t[1]/t[3];
+            section.b2=t[2]/t[3];
+            section.a1=t[4]/t[3];
+            section.a2=t[5]/t[3];
+            stages_[n/2].Set(static_cast<int>(n%2),section);
         }
         reset();
     }
-    void reset() noexcept {for(auto& s:sections_)s.Clear();silent_=true;}
+    void reset() noexcept {for(auto& s:stages_)s.Clear();silent_=true;}
     double process(double input) noexcept {
         if(silent_) {
             if(input==0.0)return 0.0;
             silent_=false;
         }
+        return processActive(input);
+    }
+    void processBlock(double* buf,std::size_t count) noexcept {
+        if(count==0)return;
+        if(silent_) {
+            std::size_t first=0;
+            while(first<count&&buf[first]==0.0)++first;
+            if(first==count)return;
+            silent_=false;
+            buf+=first;
+            count-=first;
+        }
+        if(count==1) {
+            buf[0]=processActive(buf[0]);
+            return;
+        }
+        const bool lastInputZero=buf[count-1]==0.0;
+        protocodus::dsp::filters::ProcessCascade(stages_.data(),6,buf,buf,count);
+        if(lastInputZero) {
+            bool silent=true;
+            for(auto& stage:stages_) {
+                for(int lane=0;lane<2;++lane) {
+                    if(silent&&fast_math::settled(stage.z1.v[lane])&&fast_math::settled(stage.z2.v[lane])) {
+                        stage.z1.v[lane]=0.0;
+                        stage.z2.v[lane]=0.0;
+                    }
+                    silent=silent&&stage.z1.v[lane]==0.0&&stage.z2.v[lane]==0.0;
+                }
+            }
+            silent_=silent;
+        }
+    }
+private:
+    double processActive(double input) noexcept {
         // A section settles once its input is exactly zero (FastMath.h).
         bool silent=input==0.0;
-        for(auto& s:sections_) {
-            if(input==0.0&&fast_math::settled(s.z1)&&fast_math::settled(s.z2)) s.Clear();
-            silent=silent&&s.z1==0.0&&s.z2==0.0;
-            input=s.Process(input);
+        for(auto& stage:stages_) {
+            for(int lane=0;lane<2;++lane) {
+                if(input==0.0&&fast_math::settled(stage.z1.v[lane])&&fast_math::settled(stage.z2.v[lane])) {
+                    stage.z1.v[lane]=0.0;
+                    stage.z2.v[lane]=0.0;
+                }
+                silent=silent&&stage.z1.v[lane]==0.0&&stage.z2.v[lane]==0.0;
+                input=protocodus::dsp::filters::detail::StepCascadeLane(stage,lane,input);
+            }
         }
         silent_=silent;
         return input;
     }
-private:
     inline static constexpr std::array<std::array<double,6>,6> reference_{{
         {{-0.15630321445278808,-0.31260760361041695,-0.15630438916646072,1,-0.021595474976414133,0.00011659113454449005}},
         {{1,2,1,1,0.63244408460683266,-0.353671851682403}},
@@ -56,7 +97,7 @@ private:
         {{1,-1.0087161022968898,0.010774701674926697,1,-1.9958390522814606,0.99584338065338618}},
         {{1,-2.0000000000002078,1.0000000000002078,1,-0.0092480660558986738,-0.98898866376056971}}
     }};
-    std::array<protocodus::dsp::filters::Biquad,6> sections_{};
+    std::array<protocodus::dsp::filters::BiquadCascade2,3> stages_{};
     bool silent_=true;
 };
 } // namespace press78
