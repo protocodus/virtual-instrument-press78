@@ -194,9 +194,9 @@ public:
                 produced += c.produced;
 
                 if (c.consumed == 0u && c.produced == 0u) {
+                    // The resampler is stuck: silence the rest of this batch and leave the loop.
                     for (std::size_t k = produced; k < want; ++k)
                         outStereo[k] = protocodus::dsp::math::Double2::Splat(0.0);
-                    produced = want;
                     break;
                 }
             }
