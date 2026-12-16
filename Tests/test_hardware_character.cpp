@@ -408,6 +408,43 @@ int main() {
         }
     });
 
+    test("hasFiveVoltFeedback gating matches block size 1 vs 4096 across 36 supply/power/jack/gain configs", [] {
+        for (int supply : {1, 2}) {
+            for (int power : {100, 50, 1}) {
+                for (int jack : {0, 1, 2}) {
+                    for (int gain : {1, 2}) {
+                        press78::Controls c;
+                        c.outputCircuit = true;
+                        c.circuitSaturation = true;
+                        c.powerSupply = supply;
+                        c.power = power;
+                        c.outputJack = jack;
+                        c.masterGain = static_cast<double>(gain);
+
+                        auto whole = engine(c);
+                        auto stepByStep = engine(c);
+                        for (int n = 48; n < 68; ++n) {
+                            whole->noteOn(n, 127);
+                            stepByStep->noteOn(n, 127);
+                        }
+
+                        constexpr std::size_t kFrames = 4096;
+                        std::vector<float> wholeL(kFrames), wholeR(kFrames);
+                        whole->process(wholeL.data(), wholeR.data(), kFrames);
+
+                        std::vector<float> stepL(kFrames), stepR(kFrames);
+                        for (std::size_t i = 0; i < kFrames; ++i) {
+                            stepByStep->process(stepL.data() + i, stepR.data() + i, 1);
+                        }
+
+                        CHECK(wholeL == stepL);
+                        CHECK(wholeR == stepR);
+                    }
+                }
+            }
+        }
+    });
+
     std::printf("Hardware character groups passed=%d failed=%d\n", passed, failed);
     return failed ? 1 : 0;
 }
