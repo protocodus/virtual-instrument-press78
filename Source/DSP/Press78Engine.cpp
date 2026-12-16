@@ -462,6 +462,12 @@ void Press78Engine::prepare(double sampleRate) noexcept {
     analog_.prepare(sampleRate_);
     chorusCircuit_.prepare(sampleRate_);
     amplifier_.prepare(sampleRate_);
+    driveShaper_.Configure({
+        protocodus::dsp::waveshapers::PolyAdaaOrder::Cubic4,
+        protocodus::dsp::waveshapers::PolyAdaaQuadrature::Gauss6,
+        true,
+        false
+    });
     gainSmoothing_ = 1.0 - protocodus::dsp::math::Exp(-1.0 / (sampleRate_ * 0.005));
     dcBlockerL_.Set(sampleRate_, 10.0);
     dcBlockerR_.Set(sampleRate_, 10.0);
@@ -479,6 +485,8 @@ void Press78Engine::reset() noexcept {
     analog_.reset();
     chorusCircuit_.reset();
     amplifier_.reset();
+    driveShaper_.Reset();
+    driveDry1_ = 0.0; driveDry2_ = 0.0;
     position_ = 0.0; nextTick_ = 0; hostTime_ = 0.0;
     globalLfoPhase_ = 0.0; chorusPhase_ = 0.0;
     lastNote_ = {-1, -1}; portamentoCountdown_ = 0;
@@ -505,6 +513,8 @@ void Press78Engine::reset() noexcept {
     width_ = controls_.stereoWidth;
     tone1_.Snap(0.0);
     tone2_.Snap(0.0);
+    driveShaper_.Reset();
+    driveDry1_ = 0.0; driveDry2_ = 0.0;
     dcBlockerL_.Reset();
     dcBlockerR_.Reset();
     serial_ = 0;
@@ -711,8 +721,12 @@ void Press78Engine::allSoundOff() noexcept {
     analog_.reset();
     chorusCircuit_.reset();
     amplifier_.reset();
+    driveShaper_.Reset();
+    driveDry1_ = 0.0; driveDry2_ = 0.0;
     tone1_.Snap(0.0);
     tone2_.Snap(0.0);
+    driveShaper_.Reset();
+    driveDry1_ = 0.0; driveDry2_ = 0.0;
     dcBlockerL_.Reset();
     dcBlockerR_.Reset();
     silentTicks_ = static_cast<std::uint16_t>(kHistory);
@@ -835,7 +849,8 @@ std::size_t Press78Engine::activeVoices() const noexcept {
 }
 
 int Press78Engine::latencySamples() const noexcept {
-    return static_cast<int>(protocodus::dsp::math::Ceil(kResamplerDelay * sampleRate_ / kInternalRate));
+    return static_cast<int>(protocodus::dsp::math::Ceil(kResamplerDelay * sampleRate_ / kInternalRate))
+        + kPostResamplerLatencySamples;
 }
 
 void Press78Engine::buildResampler() noexcept {
@@ -1008,11 +1023,22 @@ void Press78Engine::finishOutput(double mono, double circuit, double& left, doub
         tone1_.Snap(mono);
         tone2_.Snap(mono);
     }
-    if (drive_ > 0.0 && mono != 0.0) {
-        // Crossfade from the exact bypass to saturation so tiny drive values
-        // approach the dry signal continuously instead of a hard tanh switch.
+    const double safeMono = protocodus::dsp::math::IsFinite(mono) ? mono : 0.0;
+    const double driveDry = driveDry2_;
+    driveDry2_ = driveDry1_;
+    driveDry1_ = safeMono;
+    if (drive_ > 0.0) {
+        // Crossfade from the phase-aligned 2-sample dry signal to PolyADAA
+        // saturation so tiny drive values approach bypass continuously.
         const double amount = 1.0 + 15.0 * drive_;
-        mono += drive_ * (protocodus::dsp::math::Tanh(mono * amount) / amount - mono);
+        const double shaped = driveShaper_.Process(safeMono, [amount](double u) noexcept {
+            return protocodus::dsp::math::Tanh(u * amount) / amount;
+        });
+        if (driveShaper_.IsSilent()) driveShaper_.Reset();
+        mono = driveDry + drive_ * (shaped - driveDry);
+    } else {
+        if (!driveShaper_.IsSilent()) driveShaper_.Reset();
+        mono = driveDry;
     }
     delay_.Write(mono);
     double side = 0.0, sideRight = 0.0;

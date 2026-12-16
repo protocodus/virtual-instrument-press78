@@ -11,6 +11,7 @@
 #include "ProtocodusDSP/Control/Smoother.h"
 #include "ProtocodusDSP/Filters/DelayLine.h"
 #include "ProtocodusDSP/Filters/OnePole.h"
+#include "ProtocodusDSP/Waveshapers/PolyAdaa.h"
 
 // Independently written port of the documented PSS-780 behavioral experiment.
 // This is not a bit-exact YM3420/OPU emulator. No Yamaha firmware is included.
@@ -145,6 +146,9 @@ public:
     // Legacy ticks. Either chip rate delays by this time, 32/48000 s, so the
     // reported latency does not depend on Controls::chipRate.
     static constexpr int kResamplerDelay = 32;
+    // Cubic4 + Bartlett (no droop) PolyAdaaShaper adds 2 samples of linear-phase delay at host rate.
+    static constexpr int kDriveLatencySamples = 2;
+    static constexpr int kPostResamplerLatencySamples = kDriveLatencySamples + AmplifierCircuit::kLatencySamples;
 
     Press78Engine() noexcept;
     void prepare(double sampleRate) noexcept; // 8000..192000; resets state.
@@ -277,6 +281,8 @@ private:
     protocodus::dsp::control::OnePoleSmoother tone1_{}, tone2_{};
     double toneCoefficient_ = 0.0;
     double currentToneCoefficient_ = 0.0, drive_ = 0.0, chorusMix_ = 0.0;
+    protocodus::dsp::waveshapers::PolyAdaaShaper driveShaper_{};
+    double driveDry1_ = 0.0, driveDry2_ = 0.0;
     double circuitMix_ = 1.0, chorusCircuitMix_ = 0.0;
     double circuitHeadroom_ = 1.0;    // 5 ms control smoothing; startup snaps.
     double circuitSaturationMix_ = 1.0;

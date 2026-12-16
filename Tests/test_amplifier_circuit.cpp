@@ -158,11 +158,15 @@ int main() {
     test("the preamp path is untouched", [] {
         press78::AmplifierCircuit a;
         a.prepare(48000.0);
+        // AmplifierCircuit aligns Preamp bypass to its 2-sample PolyADAA latency.
+        double prev1L = 0.0, prev2L = 0.0, prev1R = 0.0, prev2R = 0.0;
         for (int n = 0; n < 4800; ++n) {
             const double x = std::sin(0.01 * n);
             double l = x, r = -0.5 * x;
             a.process(l, r, 0.0, 0.0, 0.01 * (n % 100));
-            REQUIRE(l == x && r == -0.5 * x);
+            REQUIRE(l == prev2L && r == prev2R);
+            prev2L = prev1L; prev1L = x;
+            prev2R = prev1R; prev1R = -0.5 * x;
         }
     });
     test("the engine plays every jack and switches without a step", [] {
@@ -208,15 +212,21 @@ int main() {
         REQUIRE(std::abs(power - 2.10) < 0.05);
     });
     test("small signals pass every supply untouched", [] {
-        for (int supply : {1, 2}) for (double aux : {1.0, 0.0}) {
-            press78::AmplifierCircuit ideal, powered;
-            ideal.prepare(48000.0); powered.prepare(48000.0);
-            powered.setSupply(supply); powered.snapSupply();
+        for (double aux : {1.0, 0.0}) {
+            press78::AmplifierCircuit ideal, batteries, adaptor;
+            ideal.prepare(48000.0); batteries.prepare(48000.0); adaptor.prepare(48000.0);
+            batteries.setSupply(1); batteries.snapSupply();
+            adaptor.setSupply(2); adaptor.snapSupply();
             for (int i = 0; i < 4800; ++i) {
-                double l = 0.01 * std::sin(0.05 * i), r = -l, pl = l, pr = r;
+                double l = 0.01 * std::sin(0.05 * i), r = -l;
+                double bl = l, br = r, al = l, ar = r;
                 ideal.process(l, r, aux, 1.0 - aux, 0.5);
-                powered.process(pl, pr, aux, 1.0 - aux, 0.5);
-                REQUIRE(l == pl && r == pr);
+                batteries.process(bl, br, aux, 1.0 - aux, 0.5);
+                adaptor.process(al, ar, aux, 1.0 - aux, 0.5);
+                REQUIRE(bl == al && br == ar);
+                // Cubic4 Bartlett PolyAdaaShaper has a 2-sample startup transient (< 6e-5) and w^2/12 steady droop (~2.1e-6 at w=0.05).
+                const double tol = i < 10 ? 6e-5 : 3e-6;
+                REQUIRE(std::abs(l - bl) < tol && std::abs(r - br) < tol);
             }
         }
     });
@@ -474,6 +484,109 @@ int main() {
         tdf2Pair.Reset();
         const auto zero = tdf2Pair.Process(df1Pair.Process(protocodus::dsp::math::Double2::Splat(0.0)));
         REQUIRE(zero[0] == 0.0 && zero[1] == 0.0);
+    });
+    test("stereo PolyADAA reduces swingShare aliasing on AUX and Phones", [] {
+        constexpr std::size_t kN = 4096, kSettle = 1024;
+        constexpr int kBin = 853; // ~9996 Hz at 48 kHz (off-grid)
+        const double w = tau * static_cast<double>(kBin) / static_cast<double>(kN);
+        for (double auxMix : {1.0, 0.0}) {
+            const double phonesMix = 1.0 - auxMix;
+            press78::AmplifierCircuit poly, ideal;
+            poly.prepare(48000.0); ideal.prepare(48000.0);
+            poly.setSupply(1, 0.5); poly.snapSupply();
+            std::vector<double> polyL(kN), polyR(kN), rawL(kN), rawR(kN);
+            const double voltsPerUnit = std::pow(10.0, 44.5 / 20.0) / 11.0;
+            const double lim = auxMix > 0.0 ? 3.76 : 4.125;
+            const double ampL = 2.2 * lim / voltsPerUnit;
+            const double ampR = 1.8 * lim / voltsPerUnit;
+            for (std::size_t i = 0; i < kSettle + kN; ++i) {
+                double pl = ampL * std::sin(w * static_cast<double>(i));
+                double pr = ampR * std::cos(w * static_cast<double>(i));
+                double il = pl, ir = pr;
+                poly.process(pl, pr, auxMix, phonesMix, 1.0);
+                // Compare against un-antialiased ideal + memoryless swingShare at the same static limit.
+                il *= press78::AmplifierCircuit::swingShare(il * voltsPerUnit, lim, lim);
+                ir *= press78::AmplifierCircuit::swingShare(ir * voltsPerUnit, lim, lim);
+                ideal.process(il, ir, auxMix, phonesMix, 1.0);
+                if (i >= kSettle) {
+                    polyL[i - kSettle] = pl; polyR[i - kSettle] = pr;
+                    rawL[i - kSettle] = il; rawR[i - kSettle] = ir;
+                }
+            }
+            auto aliasRatioDb = [&](const std::vector<double>& buf) {
+                double fund = 0.0, alias = 0.0;
+                for (int k = 1; k < static_cast<int>(kN / 2); ++k) {
+                    double re = 0.0, im = 0.0;
+                    const double wk = tau * static_cast<double>(k) / static_cast<double>(kN);
+                    for (std::size_t n = 0; n < kN; ++n) {
+                        const double win = 0.5 * (1.0 - std::cos(tau * static_cast<double>(n) / static_cast<double>(kN)));
+                        re += buf[n] * win * std::cos(wk * static_cast<double>(n));
+                        im -= buf[n] * win * std::sin(wk * static_cast<double>(n));
+                    }
+                    const double p = re * re + im * im;
+                    bool isHarm = std::abs(k - kBin) <= 3;
+                    for (int h = 2; !isHarm && h * kBin < static_cast<int>(kN / 2); ++h)
+                        if (std::abs(k - h * kBin) <= 3) isHarm = true;
+                    if (std::abs(k - kBin) <= 3) fund += p;
+                    else if (!isHarm) alias += p;
+                }
+                return 10.0 * std::log10((alias + 1e-30) / (fund + 1e-30));
+            };
+            const double polyDbL = aliasRatioDb(polyL), rawDbL = aliasRatioDb(rawL);
+            const double polyDbR = aliasRatioDb(polyR), rawDbR = aliasRatioDb(rawR);
+            std::printf("  AmplifierCircuit jack=%s 10 kHz alias-to-fund: L=%.2f vs %.2f dB, R=%.2f vs %.2f dB\n",
+                auxMix > 0.0 ? "AUX" : "Phones", polyDbL, rawDbL, polyDbR, rawDbR);
+            REQUIRE(polyDbL < rawDbL - 4.0);
+            REQUIRE(polyDbR < rawDbR - 4.0);
+        }
+    });
+    test("AmplifierCircuit clipMix crossfade is phase-locked and recovers from NaN/Inf/1e20 and reset", [] {
+        // Phase-lock across clipMix_ crossfade: 1 kHz probe during Ideal <-> Batteries transition.
+        press78::AmplifierCircuit ideal, fade;
+        ideal.prepare(48000.0); fade.prepare(48000.0);
+        fade.setSupply(1, 0.0); fade.snapSupply();
+        for (int i = 0; i < 480; ++i) {
+            double l0 = 0.02 * std::sin(tau * 1000.0 * i / 48000.0), r0 = -l0;
+            double l1 = l0, r1 = r0;
+            if (i == 120) fade.setSupply(0); // fade Batteries -> Ideal over 5 ms (240 samples)
+            ideal.process(l0, r0, 1.0, 0.0, 0.5);
+            fade.process(l1, r1, 1.0, 0.0, 0.5);
+            if (i >= 120 && i < 360) {
+                REQUIRE(std::abs(l0 - l1) < 1e-4 && std::abs(r0 - r1) < 1e-4);
+            }
+        }
+        // O(1) reset() bit-parity + NaN/Inf/1e20 recovery.
+        press78::AmplifierCircuit dirty, fresh;
+        dirty.prepare(48000.0); fresh.prepare(48000.0);
+        dirty.setSupply(1, 0.8); dirty.snapSupply();
+        fresh.setSupply(1, 0.8); fresh.snapSupply();
+        for (int i = 0; i < 256; ++i) {
+            double l = (i == 10) ? std::numeric_limits<double>::quiet_NaN()
+                     : (i == 11) ? std::numeric_limits<double>::infinity()
+                     : (i == 12) ? -std::numeric_limits<double>::infinity()
+                     : (i == 13) ? 1.0e20
+                     : 0.5 * std::sin(tau * 440.0 * i / 48000.0);
+            double r = (i == 14) ? std::numeric_limits<double>::quiet_NaN() : -0.7 * l;
+            dirty.process(l, r, 1.0, 0.0, 1.0);
+            REQUIRE(std::isfinite(l) && std::isfinite(r));
+        }
+        // Clean audio after non-finite spikes stays finite and non-zero.
+        double cleanRms = 0.0;
+        for (int i = 0; i < 256; ++i) {
+            double l = 0.1 * std::sin(tau * 440.0 * i / 48000.0), r = l;
+            dirty.process(l, r, 1.0, 0.0, 0.5);
+            REQUIRE(std::isfinite(l) && std::isfinite(r));
+            cleanRms += l * l;
+        }
+        REQUIRE(cleanRms > 1e-3);
+        dirty.reset();
+        for (int i = 0; i < 256; ++i) {
+            double l1 = 0.4 * std::sin(tau * 330.0 * i / 48000.0), r1 = -0.5 * l1;
+            double l2 = l1, r2 = r1;
+            dirty.process(l1, r1, 1.0, 0.0, 0.8);
+            fresh.process(l2, r2, 1.0, 0.0, 0.8);
+            REQUIRE(l1 == l2 && r1 == r2);
+        }
     });
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed ? 1 : 0;

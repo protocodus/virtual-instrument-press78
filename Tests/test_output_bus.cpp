@@ -487,12 +487,14 @@ int main() {
             ++checks;
 
             const int half = expectedMasterHalfDelay(rate);
+            const int engineLatency = press78::Press78Engine::kResamplerDelay
+                + press78::Press78Engine::kPostResamplerLatencySamples;
             const int expected = rate == 48000.
-                ? 32
-                : protocodus::dsp::oversampling::ExactLatencySamples(rate, 48000ULL, 32 + half);
+                ? engineLatency
+                : protocodus::dsp::oversampling::ExactLatencySamples(rate, 48000ULL, engineLatency + half);
             check(e->latencySamples() == expected, "latencySamples matches exact oracle");
             check(e->OutputLatencySamples() == expected, "OutputLatencySamples alias matches");
-            const double expectedSec = (32.0 + static_cast<double>(half)) / 48000.0;
+            const double expectedSec = (static_cast<double>(engineLatency) + static_cast<double>(half)) / 48000.0;
             check(std::abs(e->nominalLatencySeconds() - expectedSec) < 1.0e-12, "nominalLatencySeconds");
             ++checks;
 

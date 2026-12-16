@@ -98,14 +98,16 @@ int main() {
         CHECK(p.feedback == 7 && p.pms == 6 && p.ams == 3 && p.modulator.srr == 4);
         CHECK(p.vibratoDelay == 126 && p.vibrato && p.sustain && p.rawData == b);
     });
-    test("nominal sine has explicit32-frame latency and correct amplitude", [] {
+    test("nominal sine has explicit36-frame latency and correct amplitude", [] {
         auto e = engine(); e->noteOn(69, 127);
         const auto x = render(*e, 48000);
-        for (int i = 0; i < 32; ++i) CHECK(x[static_cast<std::size_t>(i)] == 0.0f);
+        const int lat = e->latencySamples();
+        CHECK(lat == 36);
+        for (int i = 0; i < lat; ++i) CHECK(x[static_cast<std::size_t>(i)] == 0.0f);
         double error = 0.0;
-        for (std::size_t i = 32; i < x.size(); ++i)
-            error = std::max(error, std::abs(x[i] - 0.8 * std::sin(2 * pi * 440.0 * (static_cast<double>(i) - 31) / 48000.0)));
-        CHECK(error < 3.1e-8); CHECK(e->latencySamples() == 32);
+        for (std::size_t i = static_cast<std::size_t>(lat); i < x.size(); ++i)
+            error = std::max(error, std::abs(x[i] - 0.8 * std::sin(2 * pi * 440.0 * (static_cast<double>(i) - (lat - 1)) / 48000.0)));
+        CHECK(error < 3.1e-8);
     });
     test("render block boundaries are bit invariant", [] {
         auto a = engine(44100), b = engine(44100);
@@ -163,8 +165,9 @@ int main() {
             // AR63 peaks on tick0; D2 starts on tick1. Derive the intended
             // postattack line from the model's unchanged D2 rate, not D1.
             const double dbPerTick = 96.0 / (48000.0 * 48.0 * std::pow(2.0, -48.0 / 4.0));
-            for (std::size_t frame = 32; frame < audio.size(); ++frame) {
-                const double tick = static_cast<double>(frame - 32);
+            const std::size_t lat = static_cast<std::size_t>(e->latencySamples());
+            for (std::size_t frame = lat; frame < audio.size(); ++frame) {
+                const double tick = static_cast<double>(frame - lat);
                 const double expected = 0.8 * std::sin(2*pi*440*(tick+1)/48000)
                     * std::pow(10.0, -tick*dbPerTick/20.0);
                 CHECK(std::abs(audio[frame] - expected) < 3.1e-8);
@@ -457,7 +460,9 @@ int main() {
         c.chorusDepthMs = press78::RecordedChorusProfile::depthMs;
         a->setControls(c); a->noteOn(60,127); b->noteOn(60,127);
         std::vector<float> l(24000),r(24000); a->process(l.data(),r.data(),l.size());
-        const auto dry = render(*b,l.size()); press78::RecordedChorus effect; effect.prepare(48000);
+        const auto dry = render(*b,l.size()); press78::RecordedChorus effect;
+        // Dry render includes AmplifierCircuit's 2-sample post-chorus delay; align the standalone LFO epoch to match.
+        effect.prepare(48000, -static_cast<double>(press78::AmplifierCircuit::kLatencySamples) / 48000.0);
         double difference = 0;
         for (std::size_t i = 0; i < l.size(); ++i) {
             double x,y; effect.process(dry[i],x,y);
@@ -465,7 +470,7 @@ int main() {
             CHECK(std::abs(.5*(l[i]+r[i])-dry[i]) < 1.2e-7);
             difference += std::abs(l[i]-r[i]);
         }
-        CHECK(difference > 100); CHECK(a->latencySamples() == 32);
+        CHECK(difference > 100); CHECK(a->latencySamples() == 36);
     });
     test("recorded chorus mode transitions are smoothed and block invariant", [] {
         auto a=engine(),b=engine(); auto c=transparent(); c.chorusMix=1;
@@ -530,6 +535,93 @@ int main() {
         while(y.size()<x.size()){auto z=render(*b,std::min<std::size_t>(43,x.size()-y.size()));y.insert(y.end(),z.begin(),z.end());}
         CHECK(x==y);a->reset();a->noteOn(60,127);CHECK(render(*a,12000)==x);
         a->allSoundOff();CHECK(rms(render(*a,4096))==0.0);
+    });
+    test("creative drive PolyADAA reduces aliasing without breaking latency or bypass phase-lock", [] {
+        // 1. Latency across sample rates is ceil(32 * sr / 48000) + 4 regardless of drive/jack/supply.
+        for (double sr : {8000., 32000., 44100., 48000., 88200., 96000., 192000.}) {
+            auto e = engine(sr);
+            const int expected = static_cast<int>(std::ceil(32.0 * sr / 48000.0)) + 4;
+            CHECK(e->latencySamples() == expected);
+            auto c = transparent(); c.drive = 1.0; c.outputJack = 1; c.powerSupply = 1;
+            e->setControls(c);
+            CHECK(e->latencySamples() == expected);
+        }
+        // 2. Aliasing reduction on a high note (MIDI 117 = 7040 Hz) at drive=1.0 vs naive tanh(16x)/16.
+        auto dryE = engine(), drvE = engine();
+        auto cDrv = transparent(); cDrv.drive = 1.0;
+        drvE->setControls(cDrv);
+        dryE->noteOn(117, 127); drvE->noteOn(117, 127);
+        const auto drySig = render(*dryE, 8192);
+        const auto drvSig = render(*drvE, 8192);
+        auto aliasDb = [](const std::vector<float>& buf, bool naiveTanh) {
+            constexpr std::size_t kOffset = 2048, kN = 4096;
+            const double f0 = 7040.0;
+            const int fBin = static_cast<int>(std::llround(f0 * kN / 48000.0)); // ~601
+            double fund = 0.0, alias = 0.0;
+            for (int k = 1; k < static_cast<int>(kN / 2); ++k) {
+                double re = 0.0, im = 0.0;
+                const double wk = 2.0 * pi * static_cast<double>(k) / static_cast<double>(kN);
+                for (std::size_t n = 0; n < kN; ++n) {
+                    const double win = 0.5 * (1.0 - std::cos(2.0 * pi * static_cast<double>(n) / static_cast<double>(kN)));
+                    double s = static_cast<double>(buf[kOffset + n]);
+                    if (naiveTanh) s = std::tanh(s * 16.0) / 16.0;
+                    re += s * win * std::cos(wk * static_cast<double>(n));
+                    im -= s * win * std::sin(wk * static_cast<double>(n));
+                }
+                const double p = re * re + im * im;
+                bool isHarm = std::abs(k - fBin) <= 3;
+                for (int h = 3; !isHarm && h * fBin < static_cast<int>(kN / 2); h += 2)
+                    if (std::abs(k - h * fBin) <= 3) isHarm = true;
+                if (std::abs(k - fBin) <= 3) fund += p;
+                else if (!isHarm) alias += p;
+            }
+            return 10.0 * std::log10((alias + 1e-30) / (fund + 1e-30));
+        };
+        const double rawDb = aliasDb(drySig, true);
+        const double polyDb = aliasDb(drvSig, false);
+        std::printf("  Press78Engine drive=1 7040 Hz alias-to-fund: PolyADAA=%.2f dB vs naive=%.2f dB\n", polyDb, rawDb);
+        CHECK(polyDb < rawDb - 15.0);
+
+        // 3. Bypass crossfade phase-lock: drive=0 vs drive=0.02 and 0.5 on note 83 (~987.8 Hz).
+        auto a = engine(), b = engine(), dMid = engine();
+        a->noteOn(83, 127); b->noteOn(83, 127); dMid->noteOn(83, 127);
+        render(*a, 2400); render(*b, 2400); render(*dMid, 2400);
+        auto cSmall = transparent(); cSmall.drive = 0.02;
+        auto cMid = transparent(); cMid.drive = 0.5;
+        b->setControls(cSmall); dMid->setControls(cMid);
+        const auto dryTail = render(*a, 4800), smallTail = render(*b, 4800), midTail = render(*dMid, 4800);
+        double maxStep = 0.0;
+        for (std::size_t i = 1; i < smallTail.size(); ++i)
+            maxStep = std::max(maxStep, static_cast<double>(std::abs(smallTail[i] - smallTail[i - 1])));
+        CHECK(maxStep < 0.15);
+        CHECK(rms(dryTail, 1000) > 0.1 && rms(smallTail, 1000) > 0.1);
+        auto fundamentalPhase = [](const std::vector<float>& buf, double hz) {
+            double re = 0.0, im = 0.0;
+            for (std::size_t i = 1000; i < buf.size(); ++i) {
+                const double ph = 2.0 * pi * hz * static_cast<double>(i) / 48000.0;
+                re += static_cast<double>(buf[i]) * std::cos(ph);
+                im -= static_cast<double>(buf[i]) * std::sin(ph);
+            }
+            return std::atan2(im, re);
+        };
+        const double f83 = 440.0 * std::pow(2.0, (83 - 69) / 12.0);
+        const double phaseErrSmall = std::abs(fundamentalPhase(smallTail, f83) - fundamentalPhase(dryTail, f83));
+        const double phaseErrMid = std::abs(fundamentalPhase(midTail, f83) - fundamentalPhase(dryTail, f83));
+        std::printf("  Press78Engine drive bypass phase error @ %.1f Hz: drive=0.02 -> %.4e rad, drive=0.5 -> %.4e rad\n",
+            f83, phaseErrSmall, phaseErrMid);
+        CHECK(phaseErrSmall < 1.0e-3 && phaseErrMid < 1.0e-3);
+
+        // 4. O(1) reset() and allSoundOff() bit-parity with active drive + amplifier circuit.
+        auto dirty = engine(), fresh = engine();
+        auto cFull = transparent(); cFull.drive = 0.85; cFull.outputJack = 1; cFull.powerSupply = 1; cFull.power = 50;
+        dirty->setControls(cFull); fresh->setControls(cFull);
+        dirty->noteOn(60, 127);
+        render(*dirty, 4800);
+        dirty->reset();
+        dirty->noteOn(60, 127); fresh->noteOn(60, 127);
+        CHECK(render(*dirty, 4096) == render(*fresh, 4096));
+        dirty->allSoundOff();
+        CHECK(rms(render(*dirty, 2048)) == 0.0);
     });
     std::printf("%d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;

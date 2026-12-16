@@ -145,9 +145,10 @@ int main() {
         const auto end = render(*e,256); y.insert(y.end(),end.begin(),end.end());
         const double a = tau*fp::frequency(68)/48000, b = tau*fp::frequency(68,1)/48000;
         double phase = 0;
-        for (int tick = 0; tick < 736; ++tick) {
+        const int lat = e->latencySamples();
+        for (int tick = 0; tick < 736 - press78::Press78Engine::kPostResamplerLatencySamples; ++tick) {
             phase = std::fmod(phase+(tick < 512 ? a:b),tau);
-            near(y[tick+32],.8*std::sin(phase),1e-6);
+            near(y[tick+lat],.8*std::sin(phase),1e-6);
         }
     });
     test("Original bend updates both new voice and phase-preserved steal tail", [] {
@@ -157,12 +158,13 @@ int main() {
         c.masterTuneCents=3.125; e->setControls(c);
         part=render(*e,100); y.insert(y.end(),part.begin(),part.end());
         double oldPhase=0,newPhase=0;
-        for (int tick=0;tick<184;++tick) {
+        const int lat = e->latencySamples();
+        for (int tick=0;tick<184 - press78::Press78Engine::kPostResamplerLatencySamples;++tick) {
             oldPhase=std::fmod(oldPhase+tau*fp::frequency(68,tick<116?0:1)/48000,tau);
             if (tick>=100) newPhase=std::fmod(newPhase+tau*fp::frequency(70,tick<116?0:1)/48000,tau);
             const double expected=tick<100?.8*std::sin(oldPhase)
                 :.8*std::sin(newPhase)+(tick<148?.8*std::sin(oldPhase)*(147-tick)/47.:0.);
-            near(y[tick+32],expected,2e-6);
+            near(y[tick+lat],expected,2e-6);
         }
     });
     test("law changes defer for held/releasing voices and commit after idle/reset/soundoff", [] {

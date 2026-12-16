@@ -293,14 +293,25 @@ int main() {
     test("actual output path applies the curve before the linear circuit and retains dry bypass", [] {
         auto wet = engine(controls(false, true)), dry = engine(controls(false, false));
         press78::AnalogOutput reference; reference.prepare(48000);
+        // finishOutput adds kPostResamplerLatencySamples (4 samples: drive + amplifier bypass alignment).
+        std::array<double, press78::Press78Engine::kPostResamplerLatencySamples> dryPipe{}, refPipe{};
         for (int i = 0; i < 4096; ++i) {
             const double x = .7 * std::sin(i * .173) + .3 * std::sin(i * .071);
             const auto a = A::output(*wet, x), b = A::output(*dry, x);
+            const double refNow = reference.process(character::output(x));
+            const double expectedRef = refPipe.back();
+            const double expectedDry = dryPipe.back();
+            for (std::size_t k = dryPipe.size() - 1; k > 0; --k) {
+                dryPipe[k] = dryPipe[k - 1];
+                refPipe[k] = refPipe[k - 1];
+            }
+            dryPipe[0] = x;
+            refPipe[0] = refNow;
             // The curve's independent algebra is checked above. Here use its
             // identical rounded output to isolate circuit ordering: sub-ulp
             // differences between tanh forms accumulate in the slow SOS poles.
-            near(a[0], reference.process(character::output(x)), 2e-12);
-            CHECK(a[0] == a[1] && b[0] == x && b[1] == x);
+            near(a[0], expectedRef, 2e-12);
+            CHECK(a[0] == a[1] && b[0] == expectedDry && b[1] == expectedDry);
         }
     });
 
@@ -319,6 +330,7 @@ int main() {
         auto linearA = a, linearB = b;
         auto wet = engine(controls(false, true));
         press78::AnalogOutput reference; reference.prepare(48000);
+        std::array<double, press78::Press78Engine::kPostResamplerLatencySamples> refPipe{};
         bool jointDiffers = false;
         for (int i = 0; i < 1024; ++i) {
             const double x = a.next(controls(false, true), 1, 0);
@@ -327,7 +339,11 @@ int main() {
             CHECK(y == linearB.next(controls(false, false), 1, 0));
             jointDiffers = jointDiffers || std::abs(character::output(x + y)
                 - character::output(x) - character::output(y)) > .001;
-            near(A::output(*wet, x + y)[0], reference.process(character::output(x + y)), 2e-12);
+            const double refNow = reference.process(character::output(x + y));
+            const double expectedRef = refPipe.back();
+            for (std::size_t k = refPipe.size() - 1; k > 0; --k) refPipe[k] = refPipe[k - 1];
+            refPipe[0] = refNow;
+            near(A::output(*wet, x + y)[0], expectedRef, 2e-12);
         }
         CHECK(jointDiffers);
     });

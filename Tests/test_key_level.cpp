@@ -59,14 +59,16 @@ int main(){
    auto c=clean(model);auto e=engine(c);auto p=press78::initPatch();p.carrier.tl=99;p.carrier.lksLo=1;p.carrier.lksHi=1;e->setPatch(p);e->noteOn(note,127);
    const int code=fl::command(99,note,0x11);REQUIRE(e->activeVoices()==(model==1&&code<99?1u:0u));
    const auto y=render(*e,1024);double phase=0;const double step=tau*press78::firmware_pitch::frequency(note)/48000;
-   for(int i=0;i<992;++i){phase=std::fmod(phase+step,tau);near(y[i+32],model==1?.8*amplitude(code)*std::sin(phase):0,1e-9);}
+   const int lat=e->latencySamples();
+   for(int i=0;i<992-press78::Press78Engine::kPostResamplerLatencySamples;++i){phase=std::fmod(phase+step,tau);near(y[i+lat],model==1?.8*amplitude(code)*std::sin(phase):0,1e-9);}
   }
  });
  test("negative offsets saturate at unity and upper endpoint stays flat",[]{
   for(int note:{0,24,25,36,102,103,127}){
    auto e=engine();auto p=press78::initPatch();p.carrier.tl=1;p.carrier.lksLo=1;p.carrier.lksHi=1;e->setPatch(p);e->noteOn(note,127);auto y=render(*e,2048);
    double phase=0,step=tau*press78::firmware_pitch::frequency(note)/48000;int q=fl::command(1,note,0x11);
-   for(int i=0;i<2016;++i){phase=std::fmod(phase+step,tau);near(y[i+32],.8*amplitude(q)*std::sin(phase));REQUIRE(std::abs(y[i+32])<=.800001);}
+   const int lat=e->latencySamples();
+   for(int i=0;i<2016-press78::Press78Engine::kPostResamplerLatencySamples;++i){phase=std::fmod(phase+step,tau);near(y[i+lat],.8*amplitude(q)*std::sin(phase));REQUIRE(std::abs(y[i+lat])<=.800001);}
   }
  });
  test("carrier live TL and LKS edit preserves oscillator and envelope trajectory",[]{
@@ -74,13 +76,15 @@ int main(){
   a->setPatch(p);b->setPatch(p);a->noteOn(84,127);b->noteOn(84,127);REQUIRE(render(*a,512)==render(*b,512));
   p.carrier.tl=20;p.carrier.lksHi=1;a->setPatch(p,true);
   auto ya=render(*a,2048),yb=render(*b,2048);double ratio=amplitude(14)/amplitude(10);
-  for(int i=0;i<2048;++i)near(ya[i],yb[i]*(i<32?1:ratio),2e-7);
+  const int lat=a->latencySamples();
+  for(int i=0;i<2048;++i)near(ya[i],yb[i]*(i<lat?1:ratio),2e-7);
  });
  test("modulator live TL and LKS edit preserves both phases",[]{
   auto e=engine();auto p=press78::initPatch();p.modulator.tl=40;p.modulator.lksHi=1;p.modulator.mul=2;p.carrier.tl=10;e->setPatch(p);e->noteOn(84,127);
   auto y=render(*e,512);p.modulator.tl=50;p.modulator.lksHi=8;e->setPatch(p,true);auto z=render(*e,512);y.insert(y.end(),z.begin(),z.end());
   double cm=0,cc=0,step=tau*press78::firmware_pitch::frequency(84)/48000;
-  for(int i=0;i<992;++i){cm=std::fmod(cm+step*2,tau);cc=std::fmod(cc+step,tau);double m=std::sin(cm)*amplitude(i<512?34:62);near(y[i+32],std::sin(cc+8*3.14159265358979323846*m)*amplitude(10)*.8,2e-6);}
+  const int lat=e->latencySamples();
+  for(int i=0;i<992-press78::Press78Engine::kPostResamplerLatencySamples;++i){cm=std::fmod(cm+step*2,tau);cc=std::fmod(cc+step,tau);double m=std::sin(cm)*amplitude(i<512?34:62);near(y[i+lat],std::sin(cc+8*3.14159265358979323846*m)*amplitude(10)*.8,2e-6);}
  });
  test("model switch does not change held or releasing audio and commits on idle",[]{
   auto c=clean(0);auto a=engine(c),b=engine(c);auto p=press78::initPatch();p.carrier.tl=10;p.carrier.lksHi=10;a->setPatch(p);b->setPatch(p);a->noteOn(84,127);b->noteOn(84,127);REQUIRE(render(*a,128)==render(*b,128));
@@ -101,7 +105,7 @@ int main(){
  test("all host rates chunking null outputs and retired noise remain deterministic",[]{
   for(int sr:{22050,44100,48000,96000,192000}){
    auto c=clean();c.outputCircuit=true;c.chorusMode=1;c.chorusMix=.8;auto a=engine(c,sr);c.noiseModel=1;c.noiseRms=.1;auto b=engine(c,sr);auto p=press78::initPatch();p.carrier.tl=10;p.carrier.lksHi=10;a->setPatch(p);b->setPatch(p);a->noteOn(84,127);b->noteOn(84,127);auto y=render(*a,4096);std::vector<float>z(4096);
-   for(std::size_t n=0;n<z.size();){auto k=std::min<std::size_t>(37,z.size()-n);b->process(z.data()+n,nullptr,k);n+=k;}REQUIRE(y==z);REQUIRE(b->controls().noiseRms==0&&b->controls().noiseModel==0);REQUIRE(b->latencySamples()==static_cast<int>(std::ceil(32.*sr/48000)));
+   for(std::size_t n=0;n<z.size();){auto k=std::min<std::size_t>(37,z.size()-n);b->process(z.data()+n,nullptr,k);n+=k;}REQUIRE(y==z);REQUIRE(b->controls().noiseRms==0&&b->controls().noiseModel==0);REQUIRE(b->latencySamples()==static_cast<int>(std::ceil(32.*sr/48000))+press78::Press78Engine::kPostResamplerLatencySamples);
    auto idle=engine(c,sr);for(float x:render(*idle,1024))REQUIRE(x==0);
   }
  });

@@ -214,14 +214,14 @@ public:
     std::size_t activeVoices() const noexcept { return engine_.activeVoices(); }
     double sampleRate() const noexcept { return rate_; }
     double nominalLatencySeconds() const noexcept {
-        return (static_cast<double>(Press78Engine::kResamplerDelay)
+        return (static_cast<double>(engine_.latencySamples())
                 + (direct_ ? 0.0 : static_cast<double>(src_.halfDelay())))
                / 48000.0;
     }
     int latencySamples() const noexcept {
         if (direct_) return engine_.latencySamples();
         return protocodus::dsp::oversampling::ExactLatencySamples(
-            rate_, 48000ULL, Press78Engine::kResamplerDelay + src_.halfDelay());
+            rate_, 48000ULL, engine_.latencySamples() + src_.halfDelay());
     }
     int OutputLatencySamples() const noexcept { return latencySamples(); }
     const Patch& patch() const noexcept { return engine_.patch(); }
