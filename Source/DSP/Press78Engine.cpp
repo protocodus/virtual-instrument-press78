@@ -1019,35 +1019,30 @@ void Press78Engine::finishOutput(double mono, double circuit, double& left, doub
         tone2_.Snap(mono);
     }
     const double safeMono = protocodus::dsp::math::IsFinite(mono) ? mono : 0.0;
-    const double xNm4 = driveHistory_[3];
-    const double xNm3 = driveHistory_[2];
-    const double xNm2 = driveHistory_[1];
-    const double xNm1 = driveHistory_[0];
     const double driveDry = driveHistory_[static_cast<std::size_t>(driveShaper_.LatencySamples() - 1)];
-    driveHistory_[3] = driveHistory_[2];
-    driveHistory_[2] = driveHistory_[1];
-    driveHistory_[1] = driveHistory_[0];
-    driveHistory_[0] = safeMono;
     if (drive_ > 0.0) {
-        // Nonlinear-residual decomposition: dry(z^-2) + drive_ * PolyADAA(f(u) - u)
-        // preserves exact flat small-signal passband and integer shaper latency.
+        // Bounded direct PolyADAA with 5-tap linear-phase FIR droop compensation
+        // (4-sample delay) avoids residual HF bypass overshoot under heavy drive.
         const double amount = 1.0 + 15.0 * drive_;
-        const auto residualFn = [amount](double u) noexcept {
-            return protocodus::dsp::math::Tanh(u * amount) / amount - u;
+        const auto directFn = [amount](double u) noexcept {
+            return protocodus::dsp::math::Tanh(u * amount) / amount;
         };
         if (!drivePrimed_) {
             drivePrimed_ = true;
-            for (const double h : { xNm4, xNm3, xNm2, xNm1 })
-                (void) driveShaper_.Process(h, residualFn);
+            for (int i = 7; i >= 0; --i)
+                (void) driveShaper_.Process(driveHistory_[static_cast<std::size_t>(i)], directFn);
         }
-        const double residual = driveShaper_.Process(safeMono, residualFn);
+        const double wet = driveShaper_.Process(safeMono, directFn);
         if (driveShaper_.IsSilent()) driveShaper_.Reset();
-        mono = driveDry + drive_ * residual;
+        mono = (1.0 - drive_) * driveDry + drive_ * wet;
     } else {
         if (!driveShaper_.IsSilent()) driveShaper_.Reset();
         drivePrimed_ = false;
         mono = driveDry;
     }
+    for (int i = 7; i > 0; --i)
+        driveHistory_[static_cast<std::size_t>(i)] = driveHistory_[static_cast<std::size_t>(i - 1)];
+    driveHistory_[0] = safeMono;
     delay_.Write(mono);
     double side = 0.0, sideRight = 0.0;
     double recordedMs = 0.0, filtered = 0.0, filteredRight = 0.0;

@@ -39,7 +39,7 @@ def main():
         for number, note, velocity in fixtures:
             patch = pss780.get_patch(number)
             seconds = 3.0 if number in (65, 93, 97, 99) else 0.6
-            gate, sr, latency = seconds / 2, 48000, 36
+            gate, sr, latency = seconds / 2, 48000, 40
             output = Path(temp) / f"preset-{number:02d}.wav"
             raw = bytes(patch["raw_data"]).hex()
             command = [str(args.renderer.resolve()), "--output", str(output), "--raw", raw,
@@ -65,7 +65,7 @@ def main():
                          "renderer": renderer_info})
     root = Path(__file__).resolve().parents[1]
     report = {"scope": "nominal48k raw behavioral-model parity; no hardware equivalence assertion",
-              "latency_removed_internal_samples": rows[0]["renderer"]["latency_samples"] if rows else 36,
+              "latency_removed_internal_samples": rows[0]["renderer"]["latency_samples"] if rows else 40,
               "passed": all(r["passed"] for r in rows),
               "reference_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
               "bank_sha256": hashlib.sha256((source.parent / "factory_voices.json").read_bytes()).hexdigest(),

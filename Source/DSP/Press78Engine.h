@@ -150,9 +150,12 @@ public:
         protocodus::dsp::waveshapers::PolyAdaaOrder::Cubic4,
         protocodus::dsp::waveshapers::PolyAdaaQuadrature::Gauss6,
         true,
-        false
+        false,
+        protocodus::dsp::waveshapers::PolyAdaaDroopMode::LinearPhaseFir5
     };
-    static constexpr int kDriveLatencySamples = kDriveShaperConfig.useBartlettKernel ? 2 : 1;
+    static constexpr int kDriveLatencySamples =
+        (kDriveShaperConfig.useBartlettKernel ? 2 : 1)
+        + (kDriveShaperConfig.droopMode == protocodus::dsp::waveshapers::PolyAdaaDroopMode::LinearPhaseFir5 ? 2 : 0);
     static constexpr int kPostResamplerLatencySamples = kDriveLatencySamples + AmplifierCircuit::kLatencySamples;
 
     Press78Engine() noexcept;
@@ -287,7 +290,7 @@ private:
     double toneCoefficient_ = 0.0;
     double currentToneCoefficient_ = 0.0, drive_ = 0.0, chorusMix_ = 0.0;
     protocodus::dsp::waveshapers::PolyAdaaShaper driveShaper_{};
-    std::array<double, 4> driveHistory_{};
+    std::array<double, 8> driveHistory_{};
     double circuitMix_ = 1.0, chorusCircuitMix_ = 0.0;
     double circuitHeadroom_ = 1.0;    // 5 ms control smoothing; startup snaps.
     double circuitSaturationMix_ = 1.0;

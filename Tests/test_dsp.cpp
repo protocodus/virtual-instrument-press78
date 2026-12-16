@@ -98,11 +98,11 @@ int main() {
         CHECK(p.feedback == 7 && p.pms == 6 && p.ams == 3 && p.modulator.srr == 4);
         CHECK(p.vibratoDelay == 126 && p.vibrato && p.sustain && p.rawData == b);
     });
-    test("nominal sine has explicit36-frame latency and correct amplitude", [] {
+    test("nominal sine has explicit40-frame latency and correct amplitude", [] {
         auto e = engine(); e->noteOn(69, 127);
         const auto x = render(*e, 48000);
         const int lat = e->latencySamples();
-        CHECK(lat == 36);
+        CHECK(lat == 40);
         for (int i = 0; i < lat; ++i) CHECK(x[static_cast<std::size_t>(i)] == 0.0f);
         double error = 0.0;
         for (std::size_t i = static_cast<std::size_t>(lat); i < x.size(); ++i)
@@ -461,7 +461,7 @@ int main() {
         a->setControls(c); a->noteOn(60,127); b->noteOn(60,127);
         std::vector<float> l(24000),r(24000); a->process(l.data(),r.data(),l.size());
         const auto dry = render(*b,l.size()); press78::RecordedChorus effect;
-        // Dry render includes AmplifierCircuit's 2-sample post-chorus delay; align the standalone LFO epoch to match.
+        // Dry render includes AmplifierCircuit's 4-sample post-chorus delay; align the standalone LFO epoch to match.
         effect.prepare(48000, -static_cast<double>(press78::AmplifierCircuit::kLatencySamples) / 48000.0);
         double difference = 0;
         for (std::size_t i = 0; i < l.size(); ++i) {
@@ -470,7 +470,7 @@ int main() {
             CHECK(std::abs(.5*(l[i]+r[i])-dry[i]) < 1.2e-7);
             difference += std::abs(l[i]-r[i]);
         }
-        CHECK(difference > 100); CHECK(a->latencySamples() == 36);
+        CHECK(difference > 100); CHECK(a->latencySamples() == 40);
     });
     test("recorded chorus mode transitions are smoothed and block invariant", [] {
         auto a=engine(),b=engine(); auto c=transparent(); c.chorusMix=1;
@@ -537,10 +537,10 @@ int main() {
         a->allSoundOff();CHECK(rms(render(*a,4096))==0.0);
     });
     test("creative drive PolyADAA reduces aliasing without breaking latency or bypass phase-lock", [] {
-        // 1. Latency across sample rates is ceil(32 * sr / 48000) + 4 regardless of drive/jack/supply.
+        // 1. Latency across sample rates is ceil(32 * sr / 48000) + 8 regardless of drive/jack/supply.
         for (double sr : {8000., 32000., 44100., 48000., 88200., 96000., 192000.}) {
             auto e = engine(sr);
-            const int expected = static_cast<int>(std::ceil(32.0 * sr / 48000.0)) + 4;
+            const int expected = static_cast<int>(std::ceil(32.0 * sr / 48000.0)) + press78::Press78Engine::kPostResamplerLatencySamples;
             CHECK(e->latencySamples() == expected);
             auto c = transparent(); c.drive = 1.0; c.outputJack = 1; c.powerSupply = 1;
             e->setControls(c);
@@ -611,7 +611,7 @@ int main() {
             f83, phaseErrSmall, phaseErrMid);
         CHECK(phaseErrSmall < 1.0e-3 && phaseErrMid < 1.0e-3);
 
-        // 4. Small-signal HF flatness with drive=1.0 (nonlinear-residual decomposition preserves 0 dB droop).
+        // 4. Small-signal HF flatness with drive=1.0 (LinearPhaseFir5 keeps ~15.7 kHz flat within 0.1 dB).
         {
             auto dryHf = engine(), drvHf = engine();
             auto patchHf = press78::initPatch();
@@ -633,10 +633,101 @@ int main() {
             }
             const double hfDiffDb = 10.0 * std::log10((eDrv + 1e-30) / (eDry + 1e-30));
             std::printf("  Press78Engine drive=1 small-signal ~15.7 kHz delta vs drive=0: %.6f dB\n", hfDiffDb);
-            CHECK(std::abs(hfDiffDb) < 1.0e-3);
+            CHECK(std::abs(hfDiffDb) < 0.1);
         }
 
-        // 5. O(1) reset() and allSoundOff() bit-parity with active drive + amplifier circuit.
+        // 5. LinearPhaseFir5 impulse peak alignment & heavy-drive 5/10 kHz bounded peak + 16x brickwall fundamental parity.
+        {
+            protocodus::dsp::waveshapers::PolyAdaaShaper sh;
+            sh.Configure(press78::Press78Engine::kDriveShaperConfig);
+            CHECK(sh.LatencySamples() == press78::Press78Engine::kDriveLatencySamples);
+            CHECK(sh.LatencySamples() == 4);
+            int peakIdx = -1;
+            double peakVal = -1.0, preMax = 0.0;
+            for (int i = 0; i < 16; ++i) {
+                const double y = sh.Process(i == 0 ? 1.0e-6 : 0.0, [](double u) noexcept { return u; });
+                if (i < sh.LatencySamples()) preMax = std::max(preMax, std::abs(y));
+                if (std::abs(y) > peakVal) {
+                    peakVal = std::abs(y);
+                    peakIdx = i;
+                }
+            }
+            CHECK(peakIdx == sh.LatencySamples());
+            CHECK(preMax < 0.1 * peakVal);
+
+            constexpr int kOs = 16;
+            constexpr int kHalf = 64;
+            std::vector<double> kernel(2 * kHalf + 1);
+            double kSum = 0.0;
+            for (int i = -kHalf; i <= kHalf; ++i) {
+                const double t = static_cast<double>(i) / static_cast<double>(kOs);
+                const double sinc = (i == 0) ? 1.0 : std::sin(pi * t) / (pi * t);
+                const double u = static_cast<double>(i + kHalf) / static_cast<double>(2 * kHalf);
+                const double win = 0.35875 - 0.48829 * std::cos(2.0 * pi * u)
+                                 + 0.14128 * std::cos(4.0 * pi * u) - 0.01168 * std::cos(6.0 * pi * u);
+                kernel[static_cast<std::size_t>(i + kHalf)] = sinc * win;
+                kSum += kernel[static_cast<std::size_t>(i + kHalf)];
+            }
+            for (double& v : kernel) v /= kSum;
+
+            constexpr double rail = 1.0 / 16.0;
+            auto driveFn = [](double u) noexcept { return protocodus::dsp::math::Tanh(16.0 * u) / 16.0; };
+            for (double freqHz : {5000.0, 10000.0}) {
+                const double w = 2.0 * pi * freqHz / 48000.0;
+                constexpr int kN = 4096, kS = 1024;
+
+                // Standalone drive curve (amp = 0.5).
+                sh.Reset();
+                double pkStandalone = 0.0, cY = 0.0, sY = 0.0, cI = 0.0, sI = 0.0;
+                for (int n = 0; n < kN; ++n) {
+                    const double y = sh.Process(0.5 * std::sin(w * n), driveFn);
+                    if (n >= kS) {
+                        double yi = 0.0;
+                        for (int k = -kHalf; k <= kHalf; ++k)
+                            yi += kernel[static_cast<std::size_t>(k + kHalf)]
+                                * driveFn(0.5 * std::sin(w * (n + static_cast<double>(k) / kOs)));
+                        pkStandalone = std::max(pkStandalone, std::abs(y));
+                        const double cs = std::cos(w * n), sn = std::sin(w * n);
+                        cY += y * cs; sY += y * sn;
+                        cI += yi * cs; sI += yi * sn;
+                    }
+                }
+                const double fundDbStandalone = 20.0 * std::log10(std::hypot(cY, sY) / std::hypot(cI, sI));
+                std::printf("  Standalone drive f=%.0f Hz: peak=%.6f (<= %.6f), fund=%.3f dB\n",
+                    freqHz, pkStandalone, 1.25 * rail, fundDbStandalone);
+                CHECK(pkStandalone <= 1.25 * rail);
+                CHECK(std::abs(fundDbStandalone) <= 1.0);
+
+                // Press78Engine hot drive (amp = 0.8 * 79 / 127 ~ 0.498, drive = 1.0).
+                auto hot = engine();
+                auto cHot = transparent();
+                cHot.drive = 1.0;
+                cHot.pitchBendSemitones = 12.0 * std::log2(freqHz / 1760.0);
+                hot->setControls(cHot);
+                hot->noteOn(93, 79);
+                const double amp = 0.8 * (79.0 / 127.0);
+                const auto buf = render(*hot, kN);
+                double pkEng = 0.0, ceY = 0.0, seY = 0.0, ceI = 0.0, seI = 0.0;
+                for (int n = kS; n < kN; ++n) {
+                    const double y = static_cast<double>(buf[static_cast<std::size_t>(n)]);
+                    double yi = 0.0;
+                    for (int k = -kHalf; k <= kHalf; ++k)
+                        yi += kernel[static_cast<std::size_t>(k + kHalf)]
+                            * driveFn(amp * std::sin(w * (n + static_cast<double>(k) / kOs)));
+                    pkEng = std::max(pkEng, std::abs(y));
+                    const double cs = std::cos(w * n), sn = std::sin(w * n);
+                    ceY += y * cs; seY += y * sn;
+                    ceI += yi * cs; seI += yi * sn;
+                }
+                const double fundDbEng = 20.0 * std::log10(std::hypot(ceY, seY) / std::hypot(ceI, seI));
+                std::printf("  Press78Engine drive=1 f=%.0f Hz: peak=%.6f (<= %.6f), fund=%.3f dB\n",
+                    freqHz, pkEng, 1.25 * rail, fundDbEng);
+                CHECK(pkEng <= 1.25 * rail);
+                CHECK(std::abs(fundDbEng) <= 1.0);
+            }
+        }
+
+        // 6. O(1) reset() and allSoundOff() bit-parity with active drive + amplifier circuit.
         auto dirty = engine(), fresh = engine();
         auto cFull = transparent(); cFull.drive = 0.85; cFull.outputJack = 1; cFull.powerSupply = 1; cFull.power = 50;
         dirty->setControls(cFull); fresh->setControls(cFull);

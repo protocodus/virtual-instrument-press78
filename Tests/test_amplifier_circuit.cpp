@@ -158,15 +158,37 @@ int main() {
     test("the preamp path is untouched", [] {
         press78::AmplifierCircuit a;
         a.prepare(48000.0);
-        // AmplifierCircuit aligns Preamp bypass to its 2-sample PolyADAA latency.
-        double prev1L = 0.0, prev2L = 0.0, prev1R = 0.0, prev2R = 0.0;
+        // AmplifierCircuit aligns Preamp bypass to its 4-sample PolyADAA (Bartlett + FIR5) latency.
+        REQUIRE(a.latencySamples() == 4);
+        std::array<double, 4> histL{}, histR{};
         for (int n = 0; n < 4800; ++n) {
             const double x = std::sin(0.01 * n);
             double l = x, r = -0.5 * x;
             a.process(l, r, 0.0, 0.0, 0.01 * (n % 100));
-            REQUIRE(l == prev2L && r == prev2R);
-            prev2L = prev1L; prev1L = x;
-            prev2R = prev1R; prev1R = -0.5 * x;
+            REQUIRE(l == histL[3] && r == histR[3]);
+            for (int i = 3; i > 0; --i) {
+                histL[i] = histL[i - 1];
+                histR[i] = histR[i - 1];
+            }
+            histL[0] = x;
+            histR[0] = -0.5 * x;
+        }
+        // Impulse peak alignment across Preamp, AUX, and Phones (peakIdx == latencySamples()).
+        for (int jack : {0, 1, 2}) {
+            a.reset();
+            if (jack > 0) { a.setSupply(1, 0.0); a.snapSupply(); }
+            const double aux = jack == 1 ? 1.0 : 0.0;
+            const double ph = jack == 2 ? 1.0 : 0.0;
+            int peakIdx = -1;
+            double peakVal = -1.0, preMax = 0.0;
+            for (int i = 0; i < 16; ++i) {
+                double l = i == 0 ? 1.0e-6 : 0.0, r = l;
+                a.process(l, r, aux, ph, 1.0);
+                if (i < a.latencySamples()) preMax = std::max(preMax, std::abs(l));
+                if (std::abs(l) > peakVal) { peakVal = std::abs(l); peakIdx = i; }
+            }
+            REQUIRE(peakIdx == a.latencySamples());
+            REQUIRE(preMax < 0.1 * peakVal);
         }
     });
     test("the engine plays every jack and switches without a step", [] {
@@ -220,7 +242,7 @@ int main() {
                 batteries.setSupply(1); batteries.snapSupply();
                 adaptor.setSupply(2); adaptor.snapSupply();
                 const double w = tau * hz / sr;
-                double eIdeal = 0.0, eBatt = 0.0, maxDiff = 0.0;
+                double eIdeal = 0.0, eBatt = 0.0, startupDiff = 0.0, steadyDiff = 0.0;
                 for (int i = 0; i < 4800; ++i) {
                     double l = 0.01 * std::sin(w * i), r = -l;
                     double bl = l, br = r, al = l, ar = r;
@@ -228,15 +250,26 @@ int main() {
                     batteries.process(bl, br, aux, 1.0 - aux, 0.5);
                     adaptor.process(al, ar, aux, 1.0 - aux, 0.5);
                     REQUIRE(bl == al && br == ar);
-                    maxDiff = std::max(maxDiff, std::max(std::abs(l - bl), std::abs(r - br)));
+                    const double d = std::max(std::abs(l - bl), std::abs(r - br));
+                    if (i < 16)
+                        startupDiff = std::max(startupDiff, d);
+                    else
+                        steadyDiff = std::max(steadyDiff, d);
                     if (i >= 1000) {
                         eIdeal += l * l;
                         eBatt += bl * bl;
                     }
                 }
                 const double diffDb = 10.0 * std::log10((eBatt + 1e-30) / (eIdeal + 1e-30));
-                REQUIRE(maxDiff < 1.0e-12);
-                REQUIRE(std::abs(diffDb) < 1.0e-6);
+                if (hz <= 16000.0) {
+                    // LinearPhaseFir5 keeps 0..16 kHz steady-state flat within 0.05 dB (startup FIR precursor < 1e-3).
+                    REQUIRE(startupDiff < 1.0e-3);
+                    REQUIRE(steadyDiff < 2.0e-5);
+                    REQUIRE(std::abs(diffDb) < 0.05);
+                } else {
+                    // 20 kHz sits above the 0.375*fs (18 kHz) FIR5 compensation band (~ -1.06 dB).
+                    REQUIRE(diffDb > -1.2 && diffDb < 0.05);
+                }
             }
         }
     });
@@ -570,8 +603,66 @@ int main() {
             const double polyDbR = aliasRatioDb(polyR), rawDbR = aliasRatioDb(rawR);
             std::printf("  AmplifierCircuit jack=%s 10 kHz alias-to-fund: L=%.2f vs %.2f dB, R=%.2f vs %.2f dB\n",
                 auxMix > 0.0 ? "AUX" : "Phones", polyDbL, rawDbL, polyDbR, rawDbR);
-            REQUIRE(polyDbL < rawDbL - 4.0);
-            REQUIRE(polyDbR < rawDbR - 4.0);
+            // LinearPhaseFir5 restores 18 kHz (where 3*10 kHz folds) vs Bartlett's -3 dB droop,
+            // while still reducing total 10 kHz aliasing by > 3 dB on both channels and jacks.
+            REQUIRE(polyDbL < rawDbL - 3.0);
+            REQUIRE(polyDbR < rawDbR - 3.0);
+        }
+    });
+    test("AmplifierCircuit hot drive at 5 kHz & 10 kHz bounds peak and matches 16x brickwall fundamental", [] {
+        constexpr int kOs = 16;
+        constexpr int kHalf = 64;
+        std::vector<double> kernel(2 * kHalf + 1);
+        double kSum = 0.0;
+        for (int i = -kHalf; i <= kHalf; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(kOs);
+            const double sinc = (i == 0) ? 1.0 : std::sin(0.5 * tau * t) / (0.5 * tau * t);
+            const double u = static_cast<double>(i + kHalf) / static_cast<double>(2 * kHalf);
+            const double win = 0.35875 - 0.48829 * std::cos(tau * u)
+                             + 0.14128 * std::cos(2.0 * tau * u) - 0.01168 * std::cos(3.0 * tau * u);
+            kernel[static_cast<std::size_t>(i + kHalf)] = sinc * win;
+            kSum += kernel[static_cast<std::size_t>(i + kHalf)];
+        }
+        for (double& v : kernel) v /= kSum;
+
+        const double voltsPerUnit = std::pow(10.0, 44.5 / 20.0) / 11.0;
+        const double idle = 9.54 - 1.35 * 0.2;
+        for (double auxMix : {1.0, 0.0}) {
+            const double phonesMix = 1.0 - auxMix;
+            const double below = auxMix > 0.0 ? (3.66 + 0.376 * (idle - 9.0)) : (0.5 * idle - 0.51);
+            const double railUnits = below / voltsPerUnit;
+            auto clipFn = [&](double u) noexcept {
+                return u * press78::AmplifierCircuit::swingShare(u * voltsPerUnit, below, below);
+            };
+            for (double freqHz : {5000.0, 10000.0}) {
+                press78::AmplifierCircuit amp, linearRef;
+                amp.prepare(48000.0); linearRef.prepare(48000.0);
+                amp.setSupply(1, 0.0); amp.snapSupply();
+                const double w = tau * freqHz / 48000.0;
+                constexpr int kN = 4096, kS = 1024;
+                double pk = 0.0, cY = 0.0, sY = 0.0, cI = 0.0, sI = 0.0;
+                for (int n = 0; n < kN; ++n) {
+                    double l = 0.5 * std::sin(w * n), r = l;
+                    amp.process(l, r, auxMix, phonesMix, 1.0);
+                    double yi = 0.0;
+                    for (int k = -kHalf; k <= kHalf; ++k)
+                        yi += kernel[static_cast<std::size_t>(k + kHalf)]
+                            * clipFn(0.5 * std::sin(w * (n + static_cast<double>(k) / kOs)));
+                    double ir = yi;
+                    linearRef.process(yi, ir, auxMix, phonesMix, 1.0);
+                    if (n >= kS) {
+                        pk = std::max(pk, std::abs(l));
+                        const double cs = std::cos(w * n), sn = std::sin(w * n);
+                        cY += l * cs; sY += l * sn;
+                        cI += yi * cs; sI += yi * sn;
+                    }
+                }
+                const double fundDb = 20.0 * std::log10(std::hypot(cY, sY) / std::hypot(cI, sI));
+                std::printf("  AmplifierCircuit %s hot drive f=%.0f Hz: peak=%.6f (<= %.6f), fund=%.3f dB\n",
+                    auxMix > 0.0 ? "AUX" : "Phones", freqHz, pk, 1.25 * railUnits, fundDb);
+                REQUIRE(pk <= 1.25 * railUnits);
+                REQUIRE(std::abs(fundDb) <= 1.0);
+            }
         }
     });
     test("AmplifierCircuit clipMix crossfade is phase-locked and recovers from NaN/Inf/1e20 and reset", [] {
