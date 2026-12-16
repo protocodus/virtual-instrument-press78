@@ -146,8 +146,13 @@ public:
     // Legacy ticks. Either chip rate delays by this time, 32/48000 s, so the
     // reported latency does not depend on Controls::chipRate.
     static constexpr int kResamplerDelay = 32;
-    // Cubic4 + Bartlett (no droop) PolyAdaaShaper adds 2 samples of linear-phase delay at host rate.
-    static constexpr int kDriveLatencySamples = 2;
+    static constexpr protocodus::dsp::waveshapers::PolyAdaaConfig kDriveShaperConfig {
+        protocodus::dsp::waveshapers::PolyAdaaOrder::Cubic4,
+        protocodus::dsp::waveshapers::PolyAdaaQuadrature::Gauss6,
+        true,
+        false
+    };
+    static constexpr int kDriveLatencySamples = kDriveShaperConfig.useBartlettKernel ? 2 : 1;
     static constexpr int kPostResamplerLatencySamples = kDriveLatencySamples + AmplifierCircuit::kLatencySamples;
 
     Press78Engine() noexcept;
@@ -282,7 +287,7 @@ private:
     double toneCoefficient_ = 0.0;
     double currentToneCoefficient_ = 0.0, drive_ = 0.0, chorusMix_ = 0.0;
     protocodus::dsp::waveshapers::PolyAdaaShaper driveShaper_{};
-    double driveDry1_ = 0.0, driveDry2_ = 0.0;
+    std::array<double, 4> driveHistory_{};
     double circuitMix_ = 1.0, chorusCircuitMix_ = 0.0;
     double circuitHeadroom_ = 1.0;    // 5 ms control smoothing; startup snaps.
     double circuitSaturationMix_ = 1.0;
@@ -299,7 +304,7 @@ private:
     double velCarExponent_ = std::numeric_limits<double>::quiet_NaN();
     std::uint16_t silentTicks_ = static_cast<std::uint16_t>(kHistory);
     std::uint16_t silentDelay_ = static_cast<std::uint16_t>(kDelaySize);
-    bool pedal_ = false, hasProcessed_ = false;
+    bool pedal_ = false, hasProcessed_ = false, drivePrimed_ = false;
     bool originalSustain_ = false;
     int effectivePitchModel_ = 0, pitchSteps_ = 0;
     int effectiveSustainMode_ = 0, effectiveKeyLevelModel_ = 0;

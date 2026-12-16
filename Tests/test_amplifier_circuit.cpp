@@ -211,24 +211,58 @@ int main() {
         thd(lo, &power);
         REQUIRE(std::abs(power - 2.10) < 0.05);
     });
-    test("small signals pass every supply untouched", [] {
+    test("small signals pass every supply untouched including 10/16/20 kHz", [] {
+        const double sr = 48000.0;
         for (double aux : {1.0, 0.0}) {
-            press78::AmplifierCircuit ideal, batteries, adaptor;
-            ideal.prepare(48000.0); batteries.prepare(48000.0); adaptor.prepare(48000.0);
-            batteries.setSupply(1); batteries.snapSupply();
-            adaptor.setSupply(2); adaptor.snapSupply();
-            for (int i = 0; i < 4800; ++i) {
-                double l = 0.01 * std::sin(0.05 * i), r = -l;
-                double bl = l, br = r, al = l, ar = r;
-                ideal.process(l, r, aux, 1.0 - aux, 0.5);
-                batteries.process(bl, br, aux, 1.0 - aux, 0.5);
-                adaptor.process(al, ar, aux, 1.0 - aux, 0.5);
-                REQUIRE(bl == al && br == ar);
-                // Cubic4 Bartlett PolyAdaaShaper has a 2-sample startup transient (< 6e-5) and w^2/12 steady droop (~2.1e-6 at w=0.05).
-                const double tol = i < 10 ? 6e-5 : 3e-6;
-                REQUIRE(std::abs(l - bl) < tol && std::abs(r - br) < tol);
+            for (double hz : {0.05 * sr / tau, 10000.0, 16000.0, 20000.0}) {
+                press78::AmplifierCircuit ideal, batteries, adaptor;
+                ideal.prepare(sr); batteries.prepare(sr); adaptor.prepare(sr);
+                batteries.setSupply(1); batteries.snapSupply();
+                adaptor.setSupply(2); adaptor.snapSupply();
+                const double w = tau * hz / sr;
+                double eIdeal = 0.0, eBatt = 0.0, maxDiff = 0.0;
+                for (int i = 0; i < 4800; ++i) {
+                    double l = 0.01 * std::sin(w * i), r = -l;
+                    double bl = l, br = r, al = l, ar = r;
+                    ideal.process(l, r, aux, 1.0 - aux, 0.5);
+                    batteries.process(bl, br, aux, 1.0 - aux, 0.5);
+                    adaptor.process(al, ar, aux, 1.0 - aux, 0.5);
+                    REQUIRE(bl == al && br == ar);
+                    maxDiff = std::max(maxDiff, std::max(std::abs(l - bl), std::abs(r - br)));
+                    if (i >= 1000) {
+                        eIdeal += l * l;
+                        eBatt += bl * bl;
+                    }
+                }
+                const double diffDb = 10.0 * std::log10((eBatt + 1e-30) / (eIdeal + 1e-30));
+                REQUIRE(maxDiff < 1.0e-12);
+                REQUIRE(std::abs(diffDb) < 1.0e-6);
             }
         }
+    });
+    test("switching supply from Ideal to Batteries mid-signal avoids cold-start glitch", [] {
+        press78::AmplifierCircuit ideal, switched;
+        ideal.prepare(48000.0); switched.prepare(48000.0);
+        double maxSwitchJump = 0.0;
+        double prevSwL = 0.0;
+        const double w = tau * 440.0 / 48000.0;
+        for (int i = 0; i < 1200; ++i) {
+            if (i == 600) switched.setSupply(1);
+            double il = 0.5 * std::sin(w * i), ir = il;
+            double sl = il, sr = ir;
+            ideal.process(il, ir, 1.0, 0.0, 1.0);
+            switched.process(sl, sr, 1.0, 0.0, 1.0);
+            if (i >= 600 && i < 610)
+                maxSwitchJump = std::max(maxSwitchJump, std::abs(sl - il));
+            if (i >= 599 && i < 610) {
+                const double step = std::abs(sl - prevSwL);
+                if (i >= 600)
+                    REQUIRE(step < 0.035);
+            }
+            prevSwL = sl;
+        }
+        // First 10 samples of 5 ms fade (clipMix <= 10/240) should stay close to Ideal without -48 dB cold-start dip.
+        REQUIRE(maxSwitchJump < 1.0e-3);
     });
     test("headphones run out of swing near half the battery rail", [] {
         // The AN7148 gives 44.5 dB over the wiper's 1/11, and one engine unit

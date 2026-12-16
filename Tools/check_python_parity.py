@@ -39,7 +39,7 @@ def main():
         for number, note, velocity in fixtures:
             patch = pss780.get_patch(number)
             seconds = 3.0 if number in (65, 93, 97, 99) else 0.6
-            gate, sr, latency = seconds / 2, 48000, 32
+            gate, sr, latency = seconds / 2, 48000, 36
             output = Path(temp) / f"preset-{number:02d}.wav"
             raw = bytes(patch["raw_data"]).hex()
             command = [str(args.renderer.resolve()), "--output", str(output), "--raw", raw,
@@ -47,6 +47,10 @@ def main():
                        "--velocity", str(velocity), "--gate", str(gate),
                        "--seconds", str(seconds + latency / sr)]
             result = subprocess.run(command, check=True, capture_output=True, text=True)
+            renderer_info = json.loads(result.stdout)
+            assert renderer_info["latency_samples"] == latency, (
+                f"Expected renderer latency {latency}, got {renderer_info['latency_samples']}"
+            )
             rate, stereo = wavfile.read(output)
             assert rate == sr and stereo.shape[1] == 2
             actual = stereo[latency:, 0].astype(np.float64)
@@ -58,10 +62,11 @@ def main():
                          "max_absolute_error": max_error, "relative_rms_error": relative,
                          "stereo_equal": bool(np.array_equal(stereo[:, 0], stereo[:, 1])),
                          "passed": max_error < 2e-5 and relative < 2e-5,
-                         "renderer": json.loads(result.stdout)})
+                         "renderer": renderer_info})
     root = Path(__file__).resolve().parents[1]
     report = {"scope": "nominal48k raw behavioral-model parity; no hardware equivalence assertion",
-              "latency_removed_internal_samples": 32, "passed": all(r["passed"] for r in rows),
+              "latency_removed_internal_samples": rows[0]["renderer"]["latency_samples"] if rows else 36,
+              "passed": all(r["passed"] for r in rows),
               "reference_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
               "bank_sha256": hashlib.sha256((source.parent / "factory_voices.json").read_bytes()).hexdigest(),
               "renderer_sha256": hashlib.sha256(args.renderer.read_bytes()).hexdigest(),

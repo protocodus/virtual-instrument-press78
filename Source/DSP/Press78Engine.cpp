@@ -462,12 +462,7 @@ void Press78Engine::prepare(double sampleRate) noexcept {
     analog_.prepare(sampleRate_);
     chorusCircuit_.prepare(sampleRate_);
     amplifier_.prepare(sampleRate_);
-    driveShaper_.Configure({
-        protocodus::dsp::waveshapers::PolyAdaaOrder::Cubic4,
-        protocodus::dsp::waveshapers::PolyAdaaQuadrature::Gauss6,
-        true,
-        false
-    });
+    driveShaper_.Configure(kDriveShaperConfig);
     gainSmoothing_ = 1.0 - protocodus::dsp::math::Exp(-1.0 / (sampleRate_ * 0.005));
     dcBlockerL_.Set(sampleRate_, 10.0);
     dcBlockerR_.Set(sampleRate_, 10.0);
@@ -486,7 +481,7 @@ void Press78Engine::reset() noexcept {
     chorusCircuit_.reset();
     amplifier_.reset();
     driveShaper_.Reset();
-    driveDry1_ = 0.0; driveDry2_ = 0.0;
+    driveHistory_.fill(0.0); drivePrimed_ = false;
     position_ = 0.0; nextTick_ = 0; hostTime_ = 0.0;
     globalLfoPhase_ = 0.0; chorusPhase_ = 0.0;
     lastNote_ = {-1, -1}; portamentoCountdown_ = 0;
@@ -514,7 +509,7 @@ void Press78Engine::reset() noexcept {
     tone1_.Snap(0.0);
     tone2_.Snap(0.0);
     driveShaper_.Reset();
-    driveDry1_ = 0.0; driveDry2_ = 0.0;
+    driveHistory_.fill(0.0); drivePrimed_ = false;
     dcBlockerL_.Reset();
     dcBlockerR_.Reset();
     serial_ = 0;
@@ -722,11 +717,11 @@ void Press78Engine::allSoundOff() noexcept {
     chorusCircuit_.reset();
     amplifier_.reset();
     driveShaper_.Reset();
-    driveDry1_ = 0.0; driveDry2_ = 0.0;
+    driveHistory_.fill(0.0); drivePrimed_ = false;
     tone1_.Snap(0.0);
     tone2_.Snap(0.0);
     driveShaper_.Reset();
-    driveDry1_ = 0.0; driveDry2_ = 0.0;
+    driveHistory_.fill(0.0); drivePrimed_ = false;
     dcBlockerL_.Reset();
     dcBlockerR_.Reset();
     silentTicks_ = static_cast<std::uint16_t>(kHistory);
@@ -850,7 +845,7 @@ std::size_t Press78Engine::activeVoices() const noexcept {
 
 int Press78Engine::latencySamples() const noexcept {
     return static_cast<int>(protocodus::dsp::math::Ceil(kResamplerDelay * sampleRate_ / kInternalRate))
-        + kPostResamplerLatencySamples;
+        + driveShaper_.LatencySamples() + amplifier_.latencySamples();
 }
 
 void Press78Engine::buildResampler() noexcept {
@@ -1024,20 +1019,33 @@ void Press78Engine::finishOutput(double mono, double circuit, double& left, doub
         tone2_.Snap(mono);
     }
     const double safeMono = protocodus::dsp::math::IsFinite(mono) ? mono : 0.0;
-    const double driveDry = driveDry2_;
-    driveDry2_ = driveDry1_;
-    driveDry1_ = safeMono;
+    const double xNm4 = driveHistory_[3];
+    const double xNm3 = driveHistory_[2];
+    const double xNm2 = driveHistory_[1];
+    const double xNm1 = driveHistory_[0];
+    const double driveDry = driveHistory_[static_cast<std::size_t>(driveShaper_.LatencySamples() - 1)];
+    driveHistory_[3] = driveHistory_[2];
+    driveHistory_[2] = driveHistory_[1];
+    driveHistory_[1] = driveHistory_[0];
+    driveHistory_[0] = safeMono;
     if (drive_ > 0.0) {
-        // Crossfade from the phase-aligned 2-sample dry signal to PolyADAA
-        // saturation so tiny drive values approach bypass continuously.
+        // Nonlinear-residual decomposition: dry(z^-2) + drive_ * PolyADAA(f(u) - u)
+        // preserves exact flat small-signal passband and integer shaper latency.
         const double amount = 1.0 + 15.0 * drive_;
-        const double shaped = driveShaper_.Process(safeMono, [amount](double u) noexcept {
-            return protocodus::dsp::math::Tanh(u * amount) / amount;
-        });
+        const auto residualFn = [amount](double u) noexcept {
+            return protocodus::dsp::math::Tanh(u * amount) / amount - u;
+        };
+        if (!drivePrimed_) {
+            drivePrimed_ = true;
+            for (const double h : { xNm4, xNm3, xNm2, xNm1 })
+                (void) driveShaper_.Process(h, residualFn);
+        }
+        const double residual = driveShaper_.Process(safeMono, residualFn);
         if (driveShaper_.IsSilent()) driveShaper_.Reset();
-        mono = driveDry + drive_ * (shaped - driveDry);
+        mono = driveDry + drive_ * residual;
     } else {
         if (!driveShaper_.IsSilent()) driveShaper_.Reset();
+        drivePrimed_ = false;
         mono = driveDry;
     }
     delay_.Write(mono);

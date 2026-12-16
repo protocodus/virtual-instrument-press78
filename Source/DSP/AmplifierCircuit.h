@@ -151,8 +151,14 @@ private:
 
 class AmplifierCircuit {
 public:
-    // Cubic4 + Bartlett (no droop) PolyAdaaShaper has an exact 2-sample group delay.
-    static constexpr int kLatencySamples = 2;
+    static constexpr protocodus::dsp::waveshapers::PolyAdaaConfig kShaperConfig {
+        protocodus::dsp::waveshapers::PolyAdaaOrder::Cubic4,
+        protocodus::dsp::waveshapers::PolyAdaaQuadrature::Gauss4,
+        true,
+        false
+    };
+    static constexpr int kLatencySamples = kShaperConfig.useBartlettKernel ? 2 : 1;
+    int latencySamples() const noexcept { return auxShaper_.LatencySamples(); }
 
     AmplifierCircuit() noexcept { configureShapers(); }
     void prepare(double sampleRate) noexcept {
@@ -260,16 +266,24 @@ public:
             return;
         }
         if (monoState_ && left != right) monoState_ = false;
-        const auto preampDelayed = preampPrev2_;
-        preampPrev2_ = preampPrev1_;
-        preampPrev1_ = protocodus::dsp::math::Double2::Of(left, monoState_ ? left : right);
+        const int lat = latencySamples();
+        const auto preampDelayed = preampHistory_[static_cast<std::size_t>(lat - 1)];
+        for (int i = kLatencySamples - 1; i > 0; --i)
+            preampHistory_[static_cast<std::size_t>(i)] = preampHistory_[static_cast<std::size_t>(i - 1)];
+        preampHistory_[0] = protocodus::dsp::math::Double2::Of(left, monoState_ ? left : right);
         const auto lr = treble_.Process(slider_.Process(protocodus::dsp::math::Double2::Of(left, right)));
         const double l = lr[0];
         const double r = monoState_ ? l : lr[1];
         const auto lrMono = protocodus::dsp::math::Double2::Of(l, r);
-        const auto dryLr = dryPrev2_;
-        dryPrev2_ = dryPrev1_;
-        dryPrev1_ = lrMono;
+        const auto xNm4 = dryHistory_[3];
+        const auto xNm3 = dryHistory_[2];
+        const auto xNm2 = dryHistory_[1];
+        const auto xNm1 = dryHistory_[0];
+        const auto dryLr = dryHistory_[static_cast<std::size_t>(lat - 1)];
+        dryHistory_[3] = dryHistory_[2];
+        dryHistory_[2] = dryHistory_[1];
+        dryHistory_[1] = dryHistory_[0];
+        dryHistory_[0] = lrMono;
         double auxL = dryLr[0], auxR = dryLr[1], phonesL = dryLr[0], phonesR = dryLr[1];
         clipMix_ = protocodus::dsp::control::Slew(clipMix_, target_, fadeStep_);
         if (clipMix_ > 0.0) {
@@ -277,20 +291,34 @@ public:
             const double volts = voltsPerUnit_ * wiper, dip = idle_ - rail_;
             const double auxBelow = 3.66 + 0.376 * (idle_ - 9.0), auxAbove = std::max(0.1, auxBelow - 0.752 * dip);
             const double phonesBelow = 0.5 * idle_ - 0.51, phonesAbove = std::max(0.1, phonesBelow - dip);
-            const auto clipUnits = [volts](protocodus::dsp::math::Double2 u, double above, double below) noexcept {
+            // Nonlinear-residual decomposition: dry(z^-2) + PolyADAA(f(u) - u)
+            // keeps small signals exact (0.000 dB treble loss vs Ideal) and
+            // ties delay strictly to shaper.LatencySamples().
+            const auto clipResidual = [volts](protocodus::dsp::math::Double2 u, double above, double below) noexcept {
                 const protocodus::dsp::math::Double2 v = u * volts;
                 const double s0 = swingShare(v[0], above, below);
                 const double s1 = v[1] == v[0] ? s0 : swingShare(v[1], above, below);
-                return protocodus::dsp::math::Double2::Of(u[0] * s0, u[1] * s1);
+                return protocodus::dsp::math::Double2::Of(u[0] * (s0 - 1.0), u[1] * (s1 - 1.0));
             };
-            const auto auxClipped = auxShaper_.ProcessPair(lrMono, [&](protocodus::dsp::math::Double2 u) noexcept {
-                return clipUnits(u, auxAbove, auxBelow);
-            });
+            const auto auxFn = [&](protocodus::dsp::math::Double2 u) noexcept {
+                return clipResidual(u, auxAbove, auxBelow);
+            };
+            const auto phonesFn = [&](protocodus::dsp::math::Double2 u) noexcept {
+                return clipResidual(u, phonesAbove, phonesBelow);
+            };
+            if (!clipPrimed_) {
+                clipPrimed_ = true;
+                for (const auto h : { xNm4, xNm3, xNm2, xNm1 }) {
+                    (void) auxShaper_.ProcessPair(h, auxFn);
+                    (void) phonesShaper_.ProcessPair(h, phonesFn);
+                }
+            }
+            const auto auxResidual = auxShaper_.ProcessPair(lrMono, auxFn);
             if (auxShaper_.IsSilent()) auxShaper_.Reset();
-            const auto phonesClipped = phonesShaper_.ProcessPair(lrMono, [&](protocodus::dsp::math::Double2 u) noexcept {
-                return clipUnits(u, phonesAbove, phonesBelow);
-            });
+            const auto phonesResidual = phonesShaper_.ProcessPair(lrMono, phonesFn);
             if (phonesShaper_.IsSilent()) phonesShaper_.Reset();
+            const auto auxClipped = dryLr + auxResidual;
+            const auto phonesClipped = dryLr + phonesResidual;
             auxL = auxClipped[0];
             auxR = monoState_ ? auxL : auxClipped[1];
             phonesL = phonesClipped[0];
@@ -309,6 +337,7 @@ public:
         } else {
             if (!auxShaper_.IsSilent()) auxShaper_.Reset();
             if (!phonesShaper_.IsSilent()) phonesShaper_.Reset();
+            clipPrimed_ = false;
         }
         const double auxLeft = speaker_[0].Process(auxL);
         double auxRight = auxLeft;
@@ -371,33 +400,26 @@ private:
         slider_.a1 = protocodus::dsp::math::Double2::Splat((1.0 - k) / (1.0 + k));
     }
     void configureShapers() noexcept {
-        const protocodus::dsp::waveshapers::PolyAdaaConfig cfg {
-            protocodus::dsp::waveshapers::PolyAdaaOrder::Cubic4,
-            protocodus::dsp::waveshapers::PolyAdaaQuadrature::Gauss4,
-            true,
-            false
-        };
-        auxShaper_.Configure(cfg);
-        phonesShaper_.Configure(cfg);
+        auxShaper_.Configure(kShaperConfig);
+        phonesShaper_.Configure(kShaperConfig);
     }
     void clearFilters() noexcept {
         slider_.Reset();
         treble_.Reset();
         auxShaper_.Reset();
         phonesShaper_.Reset();
-        preampPrev1_ = protocodus::dsp::math::Double2::Splat(0.0);
-        preampPrev2_ = protocodus::dsp::math::Double2::Splat(0.0);
-        dryPrev1_ = protocodus::dsp::math::Double2::Splat(0.0);
-        dryPrev2_ = protocodus::dsp::math::Double2::Splat(0.0);
+        preampHistory_.fill(protocodus::dsp::math::Double2::Splat(0.0));
+        dryHistory_.fill(protocodus::dsp::math::Double2::Splat(0.0));
+        clipPrimed_ = false;
         for (auto& f : speaker_) f.Reset();
         phonesMid_.Reset(); phonesSide_.Reset();
         silent_ = true; monoState_ = true;
     }
     bool filtersSettled() const noexcept {
-        if (preampPrev1_[0] != 0.0 || preampPrev1_[1] != 0.0
-            || preampPrev2_[0] != 0.0 || preampPrev2_[1] != 0.0) return false;
-        if (!fast_math::settled(dryPrev1_[0]) || !fast_math::settled(dryPrev1_[1])
-            || !fast_math::settled(dryPrev2_[0]) || !fast_math::settled(dryPrev2_[1])) return false;
+        for (const auto& p : preampHistory_)
+            if (p[0] != 0.0 || p[1] != 0.0) return false;
+        for (const auto& d : dryHistory_)
+            if (!fast_math::settled(d[0]) || !fast_math::settled(d[1])) return false;
         if (!auxShaper_.IsSilent() || !phonesShaper_.IsSilent()) return false;
         if (!fast_math::settled(slider_.x1[0]) || !fast_math::settled(slider_.x1[1])
             || !fast_math::settled(slider_.y1[0]) || !fast_math::settled(slider_.y1[1])) return false;
@@ -408,15 +430,13 @@ private:
     protocodus::dsp::filters::MatchedPolePair slider_{};
     protocodus::dsp::filters::OnePoleSectionPair treble_{};
     protocodus::dsp::waveshapers::PolyAdaaShaper auxShaper_{}, phonesShaper_{};
-    protocodus::dsp::math::Double2 preampPrev1_ = protocodus::dsp::math::Double2::Splat(0.0);
-    protocodus::dsp::math::Double2 preampPrev2_ = protocodus::dsp::math::Double2::Splat(0.0);
-    protocodus::dsp::math::Double2 dryPrev1_ = protocodus::dsp::math::Double2::Splat(0.0);
-    protocodus::dsp::math::Double2 dryPrev2_ = protocodus::dsp::math::Double2::Splat(0.0);
+    std::array<protocodus::dsp::math::Double2, kLatencySamples> preampHistory_{};
+    std::array<protocodus::dsp::math::Double2, 4> dryHistory_{};
     double twiceRate_ = 96000.0, wiper_ = 0.0;
     double voltsPerUnit_ = 0.0, fadeStep_ = 0.0, idleSmoothing_ = 0.0, batterySmoothing_ = 0.0, adaptorSmoothing_ = 0.0;
     double rate_ = 48000.0;
     int source_ = 1;
-    bool silent_ = true, monoState_ = true;
+    bool silent_ = true, monoState_ = true, clipPrimed_ = false;
     double depletion_ = 0.0, cellVolts_ = 9.54, cellOhms_ = 1.35;
     double target_ = 0.0, clipMix_ = 0.0, idleTarget_ = 0.0, idle_ = 0.0, rail_ = 0.0;
     FiveVoltSupply fiveVolt_{};

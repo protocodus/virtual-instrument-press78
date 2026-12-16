@@ -611,7 +611,32 @@ int main() {
             f83, phaseErrSmall, phaseErrMid);
         CHECK(phaseErrSmall < 1.0e-3 && phaseErrMid < 1.0e-3);
 
-        // 4. O(1) reset() and allSoundOff() bit-parity with active drive + amplifier circuit.
+        // 4. Small-signal HF flatness with drive=1.0 (nonlinear-residual decomposition preserves 0 dB droop).
+        {
+            auto dryHf = engine(), drvHf = engine();
+            auto patchHf = press78::initPatch();
+            patchHf.carrier.mul = 15; // 15 * 1046.5 Hz (C6) ~ 15.7 kHz
+            patchHf.carrier.tl = 64;  // tiny signal (~0.004) in linear regime of drive=1
+            dryHf->setPatch(patchHf);
+            drvHf->setPatch(patchHf);
+            auto cDrvHf = transparent();
+            cDrvHf.drive = 1.0;
+            drvHf->setControls(cDrvHf);
+            dryHf->noteOn(84, 10);
+            drvHf->noteOn(84, 10);
+            const auto bufDry = render(*dryHf, 4096);
+            const auto bufDrv = render(*drvHf, 4096);
+            double eDry = 0.0, eDrv = 0.0;
+            for (std::size_t i = 512; i < bufDry.size(); ++i) {
+                eDry += static_cast<double>(bufDry[i]) * bufDry[i];
+                eDrv += static_cast<double>(bufDrv[i]) * bufDrv[i];
+            }
+            const double hfDiffDb = 10.0 * std::log10((eDrv + 1e-30) / (eDry + 1e-30));
+            std::printf("  Press78Engine drive=1 small-signal ~15.7 kHz delta vs drive=0: %.6f dB\n", hfDiffDb);
+            CHECK(std::abs(hfDiffDb) < 1.0e-3);
+        }
+
+        // 5. O(1) reset() and allSoundOff() bit-parity with active drive + amplifier circuit.
         auto dirty = engine(), fresh = engine();
         auto cFull = transparent(); cFull.drive = 0.85; cFull.outputJack = 1; cFull.powerSupply = 1; cFull.power = 50;
         dirty->setControls(cFull); fresh->setControls(cFull);
