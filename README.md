@@ -18,7 +18,7 @@ Eight of the 100 factory voices, one from each of eight families, rendered by th
 | 33 | PSS 32 Alto Sax | [033-pss-32-alto-sax.wav](Docs/audio/033-pss-32-alto-sax.wav) | 11.9 s | -20.2 dBFS |
 | 54 | PSS 53 Rock Guitar 1 | [054-pss-53-rock-guitar-1.wav](Docs/audio/054-pss-53-rock-guitar-1.wav) | 11.8 s | -25.4 dBFS |
 | 63 | PSS 62 Slap Bass | [063-pss-62-slap-bass.wav](Docs/audio/063-pss-62-slap-bass.wav) | 11.9 s | -22.4 dBFS |
-| 85 | PSS 84 Tubular Bells | [085-pss-84-tubular-bells.wav](Docs/audio/085-pss-84-tubular-bells.wav) | 11.9 s | -25.1 dBFS |
+| 85 | PSS 84 Tubular Bells | [085-pss-84-tubular-bells.wav](Docs/audio/085-pss-84-tubular-bells.wav) | 11.9 s | -25.2 dBFS |
 | 93 | PSS 92 Human Chorus | [093-pss-92-human-chorus.wav](Docs/audio/093-pss-92-human-chorus.wav) | 11.6 s | -17.2 dBFS |
 
 <!-- audio-demos-end -->
@@ -97,7 +97,7 @@ Eight of the 100 factory voices, one from each of eight families, rendered by th
 ## Downloads
 
 <!-- build-download-begin -->
-**[Download main build 122](https://github.com/protocodus/virtual-instrument-press78/actions/runs/49811472974/artifacts/17020680898)**, built from [`82cfc523764a`](https://github.com/protocodus/virtual-instrument-press78/commit/82cfc523764a539214471cae12465fe334ffea01). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
+**[Download main build 123](https://github.com/protocodus/virtual-instrument-press78/actions/runs/49980127629/artifacts/17083840529)**, built from [`c85b717f61b8`](https://github.com/protocodus/virtual-instrument-press78/commit/c85b717f61b81bc3099a876a90fa86d54c133b78). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
 <!-- build-download-end -->
 
 ---
