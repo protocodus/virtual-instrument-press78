@@ -101,7 +101,7 @@ Eight of the 100 factory voices, one from each of eight families, rendered by th
 ## Downloads
 
 <!-- build-download-begin -->
-**[Download main build 123](https://github.com/protocodus/virtual-instrument-press78/actions/runs/49980127629/artifacts/17083840529)**, built from [`c85b717f61b8`](https://github.com/protocodus/virtual-instrument-press78/commit/c85b717f61b81bc3099a876a90fa86d54c133b78). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
+**[Download main build 124](https://github.com/protocodus/virtual-instrument-press78/actions/runs/49989329175/artifacts/17087797455)**, built from [`19e89f65f4c5`](https://github.com/protocodus/virtual-instrument-press78/commit/19e89f65f4c5dcf8e3f5dc2bf0f6e4c78334bb70). It holds the macOS, Windows and Linux packages, `SHA256SUMS` and `BUILD.txt`.
 <!-- build-download-end -->
 
 ---
