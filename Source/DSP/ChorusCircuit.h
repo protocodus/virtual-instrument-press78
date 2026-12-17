@@ -1,5 +1,6 @@
 #pragma once
 #include "ProtocodusDSP/Filters/AnalogFilter.h"
+#include "ProtocodusDSP/Math/Builtins.h"
 #include "ProtocodusDSP/Math/Complex.h"
 
 #include <array>
@@ -49,7 +50,7 @@ public:
         post_.Design({0.0, t / gain, 0.0, 0.0}, postA, sampleRate, 2532.5);
         inverter_.Design({1.0, 0.0}, {1.0, ri * ci}, sampleRate, 15392.0);
         // Group delay at 1 kHz from the phase slope of the analog pair.
-        const double dw = 2.0 * kPi;
+        const double dw = protocodus::dsp::math::kTwoPi;
         delaySeconds_ = -protocodus::dsp::math::Arg(response(preB, preA, t, postA, 1001.0) / response(preB, preA, t, postA, 999.0)) / (2.0 * dw);
     }
     void reset() noexcept { pre_.Reset(); post_.Reset(); inverter_.Reset(); silent_ = true; }
@@ -71,10 +72,9 @@ public:
     }
 
 private:
-    static constexpr double kPi = 3.14159265358979323846;
     static protocodus::dsp::math::Complex response(const std::array<double, 3>& preB, const std::array<double, 3>& preA,
                                                    double postB, const std::array<double, 4>& postA, double hz) noexcept {
-        const protocodus::dsp::math::Complex s(0.0, 2.0 * kPi * hz);
+        const protocodus::dsp::math::Complex s(0.0, protocodus::dsp::math::kTwoPi * hz);
         return (preB[1] * s) / (preA[0] + preA[1] * s + preA[2] * s * s)
              * (postB * s) / (postA[0] + postA[1] * s + postA[2] * s * s + postA[3] * s * s * s);
     }

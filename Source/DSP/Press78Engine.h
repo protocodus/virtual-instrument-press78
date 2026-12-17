@@ -8,7 +8,6 @@
 #include "AmplifierCircuit.h"
 #include "ChorusCircuit.h"
 #include "FirmwareAllocation.h"
-#include "ProtocodusDSP/Control/Smoother.h"
 #include "ProtocodusDSP/Filters/DelayLine.h"
 #include "ProtocodusDSP/Filters/OnePole.h"
 #include "ProtocodusDSP/Waveshapers/PolyAdaa.h"
@@ -286,7 +285,7 @@ private:
     int portamentoServiceTicks_ = 0, fadeTicks_ = 48, effectiveChipRate_ = 0;
     double globalLfoPhase_ = 0.0, chorusPhase_ = 0.0;
     double gain_ = 0.25, pitchMultiplier_ = 1.0, targetPitch_ = 1.0;
-    protocodus::dsp::control::OnePoleSmoother tone1_{}, tone2_{};
+    protocodus::dsp::filters::OnePoleSection tone1_{}, tone2_{};
     double toneCoefficient_ = 0.0;
     double currentToneCoefficient_ = 0.0, drive_ = 0.0, chorusMix_ = 0.0;
     protocodus::dsp::waveshapers::PolyAdaaShaper driveShaper_{};

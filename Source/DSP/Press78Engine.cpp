@@ -13,8 +13,8 @@
 
 namespace press78 {
 namespace {
-constexpr double pi = 3.14159265358979323846264338327950288;
-constexpr double tau = 2.0 * pi;
+constexpr double pi = protocodus::dsp::math::kPi;
+constexpr double tau = protocodus::dsp::math::kTwoPi;
 // Recording-calibrated OPU hypothesis: PMS3 is about12.5 cents, with
 // doubling depth per sensitivity step. Unobserved levels remain hypotheses.
 constexpr double pmDepth[8] = {0.0, 3.125, 6.25, 12.5, 25.0, 50.0, 100.0, 200.0};
@@ -506,8 +506,8 @@ void Press78Engine::reset() noexcept {
     drive_ = controls_.drive; chorusMix_ = controls_.chorusMix;
     chorusRate_ = controls_.chorusRateHz; chorusDepth_ = controls_.chorusDepthMs;
     width_ = controls_.stereoWidth;
-    tone1_.Snap(0.0);
-    tone2_.Snap(0.0);
+    tone1_.Reset();
+    tone2_.Reset();
     driveShaper_.Reset();
     driveHistory_.fill(0.0); drivePrimed_ = false;
     dcBlockerL_.Reset();
@@ -718,8 +718,8 @@ void Press78Engine::allSoundOff() noexcept {
     amplifier_.reset();
     driveShaper_.Reset();
     driveHistory_.fill(0.0); drivePrimed_ = false;
-    tone1_.Snap(0.0);
-    tone2_.Snap(0.0);
+    tone1_.Reset();
+    tone2_.Reset();
     driveShaper_.Reset();
     driveHistory_.fill(0.0); drivePrimed_ = false;
     dcBlockerL_.Reset();
@@ -1006,17 +1006,17 @@ void Press78Engine::finishOutput(double mono, double circuit, double& left, doub
     smoothTo(width_, controls_.stereoWidth, gainSmoothing_);
     if (controls_.toneCutoffHz != 0.0) {
         // A settled tail clears, as the circuit stages do (FastMath.h).
-        if (mono == 0.0 && fast_math::settled(tone1_.current)) tone1_.Snap(0.0);
-        if (tone1_.current == 0.0 && fast_math::settled(tone2_.current)) tone2_.Snap(0.0);
-        const double coeff = 1.0 - currentToneCoefficient_;
-        tone1_.coeff = coeff;
-        tone2_.coeff = coeff;
-        tone1_.SetTarget(mono);
-        tone2_.SetTarget(tone1_.Next());
-        mono = tone2_.Next();
+        if (mono == 0.0 && fast_math::settled(tone1_.z1)) tone1_.Reset();
+        tone1_.SetCoefficients(currentToneCoefficient_, 0.0, currentToneCoefficient_ - 1.0);
+        const double stage1 = tone1_.Process(mono);
+        if (stage1 == 0.0 && fast_math::settled(tone2_.z1)) tone2_.Reset();
+        tone2_.SetCoefficients(currentToneCoefficient_, 0.0, currentToneCoefficient_ - 1.0);
+        mono = tone2_.Process(stage1);
     } else {
-        tone1_.Snap(mono);
-        tone2_.Snap(mono);
+        const double state = protocodus::dsp::math::IsFinite(mono)
+            ? (1.0 - currentToneCoefficient_) * mono : 0.0;
+        tone1_.z1 = state;
+        tone2_.z1 = state;
     }
     const double safeMono = protocodus::dsp::math::IsFinite(mono) ? mono : 0.0;
     const double driveDry = driveHistory_[static_cast<std::size_t>(driveShaper_.LatencySamples() - 1)];

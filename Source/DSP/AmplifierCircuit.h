@@ -166,8 +166,7 @@ public:
     AmplifierCircuit() noexcept { configureShapers(); }
     void prepare(double sampleRate) noexcept {
         configureShapers();
-        constexpr double pi = 3.14159265358979323846;
-        constexpr double inputPoleHz = 1.0 / (2.0 * pi * (10e3 * 1e3 / 11e3) * 4.7e-9);
+        constexpr double inputPoleHz = 1.0 / (protocodus::dsp::math::kTwoPi * (10e3 * 1e3 / 11e3) * 4.7e-9);
         constexpr double ampPoleHz = 29.48e3;
         constexpr double output = 1000e-6, series = 100.0, sleeve = 47e-6, headphone = 32.0;
         const auto power = [=](double hz) {
@@ -180,7 +179,7 @@ public:
         // |b0 + b1/z|^2 / |1 + a/z|^2 meeting the three targets reduces to
         // A a^2 + B a + A = 0, whose roots are reciprocal; the stable one is used.
         const double matchHz = std::min(15000.0, 0.4 * sampleRate);
-        const double gm = power(matchHz), gn = power(0.5 * sampleRate), c = protocodus::dsp::math::Cos(2.0 * pi * matchHz / sampleRate);
+        const double gm = power(matchHz), gn = power(0.5 * sampleRate), c = protocodus::dsp::math::Cos(protocodus::dsp::math::kTwoPi * matchHz / sampleRate);
         const double qa = 0.5 * ((1.0 + c) + gn * (1.0 - c)) - gm;
         const double qb = (1.0 + c) - gn * (1.0 - c) - 2.0 * gm * c;
         const double q = -0.5 * (qb + protocodus::dsp::math::Copysign(protocodus::dsp::math::Sqrt(std::max(0.0, qb * qb - 4.0 * qa * qa)), qb));
@@ -191,14 +190,14 @@ public:
                                 protocodus::dsp::math::Double2::Splat(a));
         // H = sC Z / (1 + sC Z) with Z = Re + sL / (1 + sL/Res + s^2 L Cm).
         constexpr double re = 3.4, fs = 110.0, qms = 5.61, qes = 2.8;
-        constexpr double ws = 2.0 * pi * fs, res = re * qms / qes, lces = re / (ws * qes), cmes = qes / (ws * re);
+        constexpr double ws = protocodus::dsp::math::kTwoPi * fs, res = re * qms / qes, lces = re / (ws * qes), cmes = qes / (ws * re);
         constexpr double b1 = output * re, b2 = output * lces * (re / res + 1.0), b3 = output * re * lces * cmes;
         speaker_[0].Design({0.0, b1, b2, b3}, {1.0, lces / res + b1, lces * cmes + b2, b3}, sampleRate, fs);
         speaker_[1] = speaker_[0];
         const double midTau = (series + headphone) / (1.0 / output + 2.0 / sleeve);
         const double sideTau = (series + headphone) * output;
-        phonesMid_.Design({0.0, midTau}, {1.0, midTau}, sampleRate, 1.0 / (2.0 * pi * midTau));
-        phonesSide_.Design({0.0, sideTau}, {1.0, sideTau}, sampleRate, 1.0 / (2.0 * pi * sideTau));
+        phonesMid_.Design({0.0, midTau}, {1.0, midTau}, sampleRate, 1.0 / (protocodus::dsp::math::kTwoPi * midTau));
+        phonesSide_.Design({0.0, sideTau}, {1.0, sideTau}, sampleRate, 1.0 / (protocodus::dsp::math::kTwoPi * sideTau));
         twiceRate_ = 2.0 * sampleRate;
         loadSlider(wiper_);
         voltsPerUnit_ = protocodus::dsp::math::DecibelsToGain(44.5) / 11.0;

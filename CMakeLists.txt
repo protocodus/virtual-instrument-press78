@@ -78,7 +78,12 @@ if(NOT MSVC)
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF)
-    target_compile_options(Press78DSPCxx17 PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(Press78DSPCxx17 PRIVATE
+        -Wall -Wextra -Wpedantic -Werror -fno-builtin -fno-exceptions)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(Press78DSPCxx17 PRIVATE
+            -fnew-alignment=8 -fno-aligned-allocation -Wover-aligned)
+    endif()
 endif()
 
 if(PRESS78_BUILD_PLUGIN)
@@ -267,6 +272,28 @@ if(BUILD_TESTING)
     add_executable(Press78InstrumentTests Tests/test_instrument.cpp)
     target_link_libraries(Press78InstrumentTests PRIVATE Press78DSP)
     add_test(NAME Press78.Instrument COMMAND Press78InstrumentTests)
+
+    if(CMAKE_GENERATOR_INSTANCE)
+        set(PRESS78_CLANG_HINTS
+            "${CMAKE_GENERATOR_INSTANCE}/VC/Tools/Llvm/x64/bin"
+            "${CMAKE_GENERATOR_INSTANCE}/VC/Tools/Llvm/bin")
+    endif()
+    find_program(PRESS78_CLANGXX NAMES clang++ HINTS ${PRESS78_CLANG_HINTS})
+    if(PRESS78_CLANGXX)
+        set(PRESS78_STL_MISMATCH "")
+        if(WIN32)
+            set(PRESS78_STL_MISMATCH -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH)
+        endif()
+        add_test(NAME Press78.NoLoadTimeGlobals
+                 COMMAND ${PRESS78_CLANGXX} -std=c++17 -fsyntax-only -fno-builtin -fno-exceptions
+                         -Wall -Wextra -Wpedantic -Werror -Wglobal-constructors ${PRESS78_STL_MISMATCH}
+                         -I${CMAKE_CURRENT_SOURCE_DIR}/Source
+                         -I${CMAKE_CURRENT_SOURCE_DIR}/Source/DSP
+                         -I${CMAKE_CURRENT_SOURCE_DIR}/External/ProtocodusDSP/Source
+                         ${CMAKE_CURRENT_SOURCE_DIR}/Source/DSP/Press78Engine.cpp
+                         ${CMAKE_CURRENT_SOURCE_DIR}/Source/DSP/Press78Instrument.cpp)
+        set_tests_properties(Press78.NoLoadTimeGlobals PROPERTIES LABELS unit)
+    endif()
 
     # U4/U8 input fuzzing, one harness built twice. Press78DspFuzzReplay (any
     # compiler, FuzzHarness.h's main) replays the fixed crashes committed in

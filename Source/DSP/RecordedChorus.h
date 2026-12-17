@@ -12,7 +12,6 @@ namespace press78 {
 class RecordedChorus {
 public:
     static constexpr std::size_t kDelaySize = 4096;
-    static constexpr double kTau = 6.283185307179586476925286766559;
     void prepare(double sampleRate, double startSeconds = 0.0) noexcept {
         sampleRate_ = finiteClamp(sampleRate, 8000.0, 192000.0, 48000.0);
         reset(startSeconds);
@@ -22,9 +21,9 @@ public:
         // A bounded capture coordinate; ordinary playback starts at0. Changing
         // rate after reset retains phase, matching a continuously running LFO.
         startSeconds = finiteClamp(startSeconds, -1e6, 1e6, 0.0);
-        phase_ = wrapPhase(kTau * rate_ * startSeconds);
-        if (phase_ < 0.0) phase_ += kTau;
-        if (phase_ >= kTau) phase_ -= kTau;
+        phase_ = wrapPhase(protocodus::dsp::math::kTwoPi * rate_ * startSeconds);
+        if (phase_ < 0.0) phase_ += protocodus::dsp::math::kTwoPi;
+        if (phase_ >= protocodus::dsp::math::kTwoPi) phase_ -= protocodus::dsp::math::kTwoPi;
     }
     void setParameters(double rateHz, double fundamentalDepthMs) noexcept {
         rate_ = finiteClamp(rateHz, 0.05, 8.0, RecordedChorusProfile::rateHz);
@@ -54,16 +53,17 @@ public:
         const double s = side(input, wet);
         left = input + s; right = input - s;
         ++samples_;
-        phase_ = wrapPhase(phase_ + kTau * rate_ / sampleRate_);
+        phase_ = wrapPhase(phase_ + protocodus::dsp::math::kTwoPi * rate_ / sampleRate_);
     }
 private:
     static double wrapPhase(double x) noexcept {
-        if (x >= 0.0 && x < kTau) return x;
-        if (x >= kTau && x < 2.0 * kTau) return x - kTau;
-        double r = x - kTau * protocodus::dsp::math::Trunc(x / kTau);
+        constexpr double tau = protocodus::dsp::math::kTwoPi;
+        if (x >= 0.0 && x < tau) return x;
+        if (x >= tau && x < 2.0 * tau) return x - tau;
+        double r = x - tau * protocodus::dsp::math::Trunc(x / tau);
         if (x >= 0.0) {
-            if (r < 0.0) r += kTau;
-            if (r >= kTau) r -= kTau;
+            if (r < 0.0) r += tau;
+            if (r >= tau) r -= tau;
         }
         return r;
     }
