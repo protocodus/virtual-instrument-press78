@@ -79,7 +79,7 @@ if(NOT MSVC)
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF)
     target_compile_options(Press78DSPCxx17 PRIVATE
-        -Wall -Wextra -Wpedantic -Werror -fno-builtin -fno-exceptions)
+        -Wall -Wextra -Wpedantic -Werror -fno-builtin -fno-exceptions -fno-rtti)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         target_compile_options(Press78DSPCxx17 PRIVATE
             -fnew-alignment=8 -fno-aligned-allocation -Wover-aligned)
@@ -285,8 +285,8 @@ if(BUILD_TESTING)
             set(PRESS78_STL_MISMATCH -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH)
         endif()
         add_test(NAME Press78.NoLoadTimeGlobals
-                 COMMAND ${PRESS78_CLANGXX} -std=c++17 -fsyntax-only -fno-builtin -fno-exceptions
-                         -Wall -Wextra -Wpedantic -Werror -Wglobal-constructors ${PRESS78_STL_MISMATCH}
+                 COMMAND ${PRESS78_CLANGXX} -std=c++17 -fsyntax-only -fno-builtin -fno-exceptions -fno-rtti
+                         -Wall -Wextra -Wpedantic -Werror -Wglobal-constructors -Wexit-time-destructors ${PRESS78_STL_MISMATCH}
                          -I${CMAKE_CURRENT_SOURCE_DIR}/Source
                          -I${CMAKE_CURRENT_SOURCE_DIR}/Source/DSP
                          -I${CMAKE_CURRENT_SOURCE_DIR}/External/ProtocodusDSP/Source
